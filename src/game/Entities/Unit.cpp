@@ -6693,6 +6693,10 @@ bool Unit::Attack(Unit* victim, bool meleeAttack)
             return false;
     }
 
+    // a unit driven by its AI for a player does not attack what that player cannot see
+    if (!CanControllingPlayerSee(victim))
+        return false;
+
     // remove SPELL_AURA_MOD_UNATTACKABLE at attack (in case non-interruptible spells stun aura applied also that not let attack)
     if (HasAuraType(SPELL_AURA_MOD_UNATTACKABLE))
         RemoveSpellsCausingAura(SPELL_AURA_MOD_UNATTACKABLE);
@@ -7187,6 +7191,16 @@ Unit* Unit::_GetUnit(ObjectGuid guid) const
     if (Map* map = GetMap())
         return map->GetUnit(guid);
     return nullptr;
+}
+
+Unit* Unit::_GetPvPSummon(ObjectGuid guid) const
+{
+    if (!IsInWorld())
+        return nullptr;
+
+    // only a summon on this map that this unit still owns
+    Creature* summon = GetMap()->GetAnyTypeCreature(guid);
+    return summon && summon->GetOwnerGuid() == GetObjectGuid() ? summon : nullptr;
 }
 
 Pet* Unit::GetPet() const
@@ -8782,6 +8796,19 @@ bool Unit::IsVisibleForOrDetect(Unit const* u, WorldObject const* viewPoint, boo
     return IsWithinLOS(x, y, z + viewPoint->GetCollisionHeight());
 }
 
+bool Unit::CanControllingPlayerSee(Unit const* target) const
+{
+    // players and the units their client drives are left to that client
+    if (GetTypeId() == TYPEID_PLAYER || IsClientControlled())
+        return true;
+
+    Player const* controller = GetControllingPlayer();
+    if (!controller)
+        return true;
+
+    return target->IsVisibleForOrDetect(controller, controller, false, false, false);
+}
+
 void Unit::UpdateVisibilityAndView()
 {
     static const AuraType auratypes[] = {SPELL_AURA_BIND_SIGHT, SPELL_AURA_FAR_SIGHT, SPELL_AURA_NONE};
@@ -9067,6 +9094,8 @@ void Unit::SetDeathState(DeathState s)
         // remove aurastates allowing special moves
         ClearAllReactives();
         ClearDiminishings();
+
+        DespawnSummonsOnDeath();
     }
     else if (s == JUST_ALIVED)
     {
@@ -9946,6 +9975,8 @@ void Unit::RemoveFromWorld()
             pet->Unsummon(PET_SAVE_AS_DELETED, this);
         }
         RemoveMiniPet();
+        m_pvpSummons.clear();                               // the summons stay on this map
+        m_summonsForOnDeathDespawn.clear();
         RemoveAllGameObjects();
         RemoveAllDynObjects();
         GetViewPoint().Event_RemovedFromWorld();
@@ -11263,7 +11294,7 @@ void Unit::SetPvP(bool state)
         if (GetTypeId() == TYPEID_PLAYER && static_cast<Player*>(this)->GetGroup())
             static_cast<Player*>(this)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_STATUS);
 
-        CallForAllControlledUnits(SetPvPHelper(state), CONTROLLED_PET | CONTROLLED_TOTEMS | CONTROLLED_GUARDIANS | CONTROLLED_CHARM);
+        CallForAllControlledUnits(SetPvPHelper(state), CONTROLLED_PET | CONTROLLED_TOTEMS | CONTROLLED_GUARDIANS | CONTROLLED_CHARM | CONTROLLED_PVP_SUMMONS);
     }
 }
 
@@ -12245,6 +12276,8 @@ void Unit::Uncharm(Unit* charmed, uint32 /*spellId*/)
 
         const bool panic = charmed->IsInPanic(), fleeing = charmed->IsFleeing(), confused = charmed->IsConfused();
 
+        // A client takes no control of its character while a server spline still moves it
+        charmed->InterruptMoving();
         charmed->GetMotionMaster()->Clear(false, true);
         charmed->GetMotionMaster()->MoveIdle();
 
@@ -12759,6 +12792,34 @@ void Unit::OverrideMountDisplayId(uint32 newDisplayId)
             SetUInt32Value(UNIT_FIELD_MOUNTDISPLAYID, mountedAuras.back()->GetAmount());
         m_overridenMountId = 0;
     }
+}
+
+void Unit::AddSummonForOnDeathDespawn(ObjectGuid guid)
+{
+    m_summonsForOnDeathDespawn.insert(guid);
+}
+
+void Unit::DespawnSummonsOnDeath()
+{
+    for (ObjectGuid guid : m_summonsForOnDeathDespawn)
+        if (Creature* summon = GetMap()->GetAnyTypeCreature(guid))
+            summon->ForcedDespawn();
+
+    m_summonsForOnDeathDespawn.clear();
+}
+
+void Unit::AddPvPSummon(ObjectGuid guid)
+{
+    // forget the summons that are gone
+    for (GuidSet::iterator itr = m_pvpSummons.begin(); itr != m_pvpSummons.end();)
+    {
+        if (_GetPvPSummon(*itr))
+            ++itr;
+        else
+            itr = m_pvpSummons.erase(itr);
+    }
+
+    m_pvpSummons.insert(guid);
 }
 
 bool Unit::MeetsSelectAttackingRequirement(Unit* target, SpellEntry const* spellInfo, uint32 selectFlags, SelectAttackingTargetParams params, int32 unitConditionId) const

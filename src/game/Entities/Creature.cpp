@@ -146,7 +146,7 @@ Creature::Creature(CreatureSubtype subtype) : Unit(),
     m_isInvisible(false), m_ignoreMMAP(false), m_forceAttackingCapability(false),
     m_settings(this),
     m_countSpawns(false),
-    m_creatureGroup(nullptr), m_imposedCooldown(false),  m_delayedPetSpells(false), m_healthMultiplier(1.f), m_damageMultiplier(1.f), m_baseAP(0), m_baseRAP(0),
+    m_creatureGroup(nullptr), m_imposedCooldown(false),  m_delayedPetSpells(false), m_healthMultiplier(1.f), m_fixedMaxHealth(false), m_damageMultiplier(1.f), m_baseAP(0), m_baseRAP(0),
     m_creatureInfo(nullptr), m_mountInfo(nullptr),
     m_combatOnlyStealth(false)
 {
@@ -439,10 +439,8 @@ bool Creature::InitEntry(uint32 Entry, CreatureData const* data /*=nullptr*/, Ga
         }
     }
 
-    if (eventData && eventData->vendor_id)
-    {
-        m_gameEventVendorId = eventData->vendor_id;         // use game event vendor id to override current vendor template id for any active event
-    }
+    // use game event vendor id to override current vendor template id for any active event
+    m_gameEventVendorId = eventData ? eventData->vendor_id : 0;
 
     SetName(normalInfo->Name);                              // at normal entry always
 
@@ -521,6 +519,9 @@ bool Creature::InitEntry(uint32 Entry, CreatureData const* data /*=nullptr*/, Ga
 
 bool Creature::UpdateEntry(uint32 Entry, const CreatureData* data /*=nullptr*/, GameEventCreatureData const* eventData /*=nullptr*/, bool preserveHPAndPower /*=true*/)
 {
+    // the immunity set belongs to the current template
+    ClearImmunitiesSet();
+
     if (!InitEntry(Entry, data, eventData))
         return false;
 
@@ -608,8 +609,7 @@ bool Creature::UpdateEntry(uint32 Entry, const CreatureData* data /*=nullptr*/, 
     m_isInvisible = (GetCreatureInfo()->ExtraFlags & CREATURE_EXTRA_FLAG_INVISIBLE) != 0;
     m_ignoreMMAP = (GetCreatureInfo()->ExtraFlags & CREATURE_EXTRA_FLAG_MMAP_FORCE_DISABLE) != 0;
     m_countSpawns = (GetCreatureInfo()->ExtraFlags & CREATURE_EXTRA_FLAG_COUNT_SPAWNS) != 0;
-    if (IsWorldBoss())
-        ApplySpellImmune(nullptr, IMMUNITY_STATE, SPELL_AURA_MOD_TOTAL_STAT_PERCENTAGE, true);
+    ApplySpellImmune(nullptr, IMMUNITY_STATE, SPELL_AURA_MOD_TOTAL_STAT_PERCENTAGE, IsWorldBoss());
 
     SetCanModifyStats(true);
     UpdateAllStats();
@@ -630,6 +630,8 @@ bool Creature::UpdateEntry(uint32 Entry, const CreatureData* data /*=nullptr*/, 
     else // legacy compatibility
         SetSpellList(Entry * 100 + 0);
     UpdateImmunitiesSet(0);
+    SetAOEImmune(false);
+    SetChainImmune(false);
     if (IsCritter()) // meant to be also settable per creature immunity set
         SetChainImmune(true);
 
@@ -1521,11 +1523,19 @@ void Creature::SelectLevel(uint32 forcedLevel /*= USE_DEFAULT_DATABASE_LEVEL*/)
     m_damageMultiplier = damageMulti;
     SetModifierValue(UnitMods(UNIT_MOD_MANA + (int)GetPowerType()), TOTAL_PCT, powerMultiplier);
 
+    m_fixedMaxHealth = false;                               // max health is always calculated here
     UpdateAllStats();
 
     SetHealth(GetMaxHealth());
     for (int i = POWER_MANA; i <= POWER_HAPPINESS; ++i)
         SetPower(Powers(i), GetMaxPower(Powers(i)));
+}
+
+void Creature::SetFixedMaxHealth(uint32 maxHealth)
+{
+    m_fixedMaxHealth = true;
+    SetMaxHealth(maxHealth);
+    SetHealth(maxHealth);
 }
 
 float Creature::_GetHealthMod(int32 Rank)
@@ -2564,16 +2574,26 @@ void Creature::UpdateImmunitiesSet(uint32 immunitySet)
     if (!set)
         return;
 
-    if (auto oldSet = sObjectMgr.GetCreatureImmunitySet(GetCreatureInfo()->Entry, m_immunitySet))
-    {
-        for (auto& data : *oldSet)
-            ApplySpellImmune(nullptr, data.type, data.value, false);
-    }
+    ClearImmunitiesSet();
 
     for (auto& data : *set)
         ApplySpellImmune(nullptr, data.type, data.value, true);
 
     m_immunitySet = immunitySet;
+}
+
+void Creature::ClearImmunitiesSet()
+{
+    if (m_immunitySet == UINT32_MAX)
+        return;
+
+    if (auto set = sObjectMgr.GetCreatureImmunitySet(GetCreatureInfo()->Entry, m_immunitySet))
+    {
+        for (auto& data : *set)
+            ApplySpellImmune(nullptr, data.type, data.value, false);
+    }
+
+    m_immunitySet = UINT32_MAX;
 }
 
 time_t Creature::GetRespawnTimeEx() const

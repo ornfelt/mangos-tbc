@@ -631,6 +631,8 @@ class Creature : public Unit
 
         // SelectLevel set creature bases stats for given level or for default levels stored in db
         void SelectLevel(uint32 forcedLevel = USE_DEFAULT_DATABASE_LEVEL);
+        // sets max health and health, then auras and stats do not change max health until the next SelectLevel
+        void SetFixedMaxHealth(uint32 maxHealth);
         void LoadEquipment(uint32 equip_entry, bool force = false);
 
         bool HasStaticDBSpawnData() const;                  // listed in `creature` table and have fixed in DB guid
@@ -725,6 +727,7 @@ class Creature : public Unit
         void UpdateSpell(int32 index, int32 newSpellId);
         void SetSpellList(uint32 spellSet);
         void UpdateImmunitiesSet(uint32 immunitySet);
+        void ClearImmunitiesSet();
 
         bool UpdateEntry(uint32 Entry, const CreatureData* data = nullptr, GameEventCreatureData const* eventData = nullptr, bool preserveHPAndPower = true);
         void ResetEntry(bool respawn = false);
@@ -1062,6 +1065,7 @@ class Creature : public Unit
         bool m_delayedPetSpells;
 
         float m_healthMultiplier;
+        bool m_fixedMaxHealth;
         float m_damageMultiplier;
         float m_baseAP;
         float m_baseRAP;
