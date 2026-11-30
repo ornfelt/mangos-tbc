@@ -3899,25 +3899,30 @@ void Spell::EffectSummonType(SpellEffectIndex eff_idx)
         responsibleCaster = ((GameObject*)realCaster)->GetOwner();
 
     // Expected Amount: TODO - there are quite some exceptions (like totems, engineering dragonlings..)
-    uint32 amount = 1;
-    uint32 health = 0; // totems have HP in base points
-    uint32 unk = 0; // no idea what it means, but 4000-25000 cant be right for summon count
-    uint32 creatureLevel = 0;
-    if (m_spellInfo->EffectMiscServerside[eff_idx] == BASE_POINTS_AFFECT_HEALTH || summon_prop->Title == UNITNAME_SUMMON_TITLE_TOTEM)
+    // what the base points stand for: set in spell_template, else guessed from the summon properties
+    uint32 basePointsAffect = m_spellInfo->EffectMiscServerside[eff_idx];
+    if (basePointsAffect == BASE_POINTS_AFFECT_NONE)
     {
-        health = damage;
+        if (summon_prop->Title == UNITNAME_SUMMON_TITLE_TOTEM)
+            basePointsAffect = BASE_POINTS_AFFECT_HEALTH;
+        // a number of units, but one unit for controllable summons and critters
+        else if (summon_prop->Group != SUMMON_PROP_GROUP_CONTROLLABLE && summon_prop->Slot != SUMMON_PROP_SLOT_CRITTER)
+            basePointsAffect = BASE_POINTS_AFFECT_NUM_UNITS_MIN_ONE;
     }
-    else
+
+    uint32 amount = 1;
+    uint32 health = 0;
+    uint32 creatureLevel = 0;
+    switch (basePointsAffect)
     {
-        switch (summon_prop->Group)
-        {
-            case SUMMON_PROP_GROUP_CONTROLLABLE:
-                unk = damage;
-                break;
-            default:
-                amount = damage > 0 ? damage : 1; // old code
-                break;
-        }
+        case BASE_POINTS_AFFECT_HEALTH:
+            health = damage;
+            break;
+        case BASE_POINTS_AFFECT_NUM_UNITS_MIN_ONE:
+            amount = damage > 0 ? damage : 1;
+            break;
+        default:
+            break;
     }
 
     // Expected Level
@@ -3933,30 +3938,24 @@ void Spell::EffectSummonType(SpellEffectIndex eff_idx)
             return;
         }
     }
-    else if (summon_prop->Title != UNITNAME_SUMMON_TITLE_NONE && summon_prop->Group != SUMMON_PROP_GROUP_WILD) // use invoker level for other cases than wild
+    else if ((summon_prop->Title != UNITNAME_SUMMON_TITLE_NONE && summon_prop->Group != SUMMON_PROP_GROUP_WILD) || summon_prop->Group == SUMMON_PROP_GROUP_FRIENDLY) // use invoker level for friendly summons and for titled summons that are not wild
     {
         if (CreatureInfo const* cInfo = ObjectMgr::GetCreatureTemplate(m_spellInfo->EffectMiscValue[eff_idx]))
-            creatureLevel = std::max(std::min(petInvoker->GetLevel(), cInfo->MaxLevel), cInfo->MinLevel);
+        {
+            // a creature gives its own level, other invokers a level within the template range
+            if (petInvoker->IsCreature())
+                creatureLevel = std::min(petInvoker->GetLevel(), uint32(DEFAULT_MAX_CREATURE_LEVEL));
+            else
+                creatureLevel = std::max(std::min(petInvoker->GetLevel(), cInfo->MaxLevel), cInfo->MinLevel);
+        }
         else
         {
             sLog.outError("Spell Effect EFFECT_SUMMON (%u) - no creature template found for summoned NPC %u (spell id %u, effIndex %u)", m_spellInfo->Effect[eff_idx], m_spellInfo->EffectMiscValue[eff_idx], m_spellInfo->Id, eff_idx);
             return;
         }
     }
-    if (!petInvoker->IsPlayer())
-    {
-        // If EffectMultipleValue <= 0, pets have their calculated level modified by EffectMultipleValue
-        if (m_spellInfo->EffectMultipleValue[eff_idx] <= 0) // TODO: Check if instead of using level variable, should not use 0 in this check
-        {
-            uint32 resultLevel = std::max(creatureLevel + m_spellInfo->EffectMultipleValue[eff_idx], 0.0f);
-
-            // Result level should be a valid level for creatures
-            if (resultLevel > 0 && resultLevel <= DEFAULT_MAX_CREATURE_LEVEL)
-                creatureLevel = resultLevel;
-        }
-    }
     // level of creature summoned using engineering item based at engineering skill level
-    else if (Item* castItem = GetCastItem())
+    if (Item* castItem = petInvoker->IsPlayer() ? GetCastItem() : nullptr)
     {
         ItemPrototype const* proto = castItem->GetProto();
         if (proto && proto->RequiredSkill == SKILL_ENGINEERING && proto->InventoryType == INVTYPE_TRINKET)

@@ -153,17 +153,9 @@ void GameObject::RemoveFromWorld()
         if (OutdoorPvP* outdoorPvP = sOutdoorPvPMgr.GetScript(GetZoneId()))
             outdoorPvP->HandleGameObjectRemove(this);
 
-        // Remove GO from owner
-        if (ObjectGuid owner_guid = GetOwnerGuid())
-        {
-            if (Unit* owner = ObjectAccessor::GetUnit(*this, owner_guid))
-                owner->RemoveGameObject(this, false);
-            else
-            {
-                sLog.outError("Delete %s with SpellId %u LinkedGO %u that lost references to owner %s GO list. Crash possible later.",
-                              GetGuidStr().c_str(), m_spellId, GetGOInfo()->GetLinkedGameObjectEntry(), owner_guid.GetString().c_str());
-            }
-        }
+        // Remove GO from owner, an owner that left the map has already dropped its objects
+        if (Unit* owner = GetOwner())
+            owner->RemoveGameObject(this, false);
 
         if (m_model && GetMap()->ContainsGameObjectModel(*m_model))
             GetMap()->RemoveGameObjectModel(*m_model);
@@ -1916,11 +1908,14 @@ void GameObject::Use(Unit* user, SpellEntry const* spellInfo)
 
             if (info->spellcaster.partyOnly)
             {
-                Unit* caster = GetOwner();
-                if (!caster || caster->GetTypeId() != TYPEID_PLAYER)
+                // the owner may have left the map, through its own portal for instance: only its guid is needed
+                ObjectGuid const& ownerGuid = GetOwnerGuid();
+                if (!ownerGuid.IsPlayer() || user->GetTypeId() != TYPEID_PLAYER)
                     return;
 
-                if (user->GetTypeId() != TYPEID_PLAYER || !user->IsInGroup(caster))
+                Player* player = static_cast<Player*>(user);
+                Group* group = player->GetGroup();
+                if (player->GetObjectGuid() != ownerGuid && (!group || !group->IsMember(ownerGuid)))
                     return;
             }
 

@@ -2334,6 +2334,8 @@ void Player::RemoveFromWorld()
         ///- Release charmed creatures, unsummon totems and remove pets/guardians
         sWorld.SetOnlinePlayer(GetTeam(), getRace(), getClass(), false);
         UnsummonAllTotems();
+        // the traps leave the map with the player, its other objects, such as portals, stay without it
+        RemoveAllTraps();
     }
 
     for (int i = PLAYER_SLOT_START; i < PLAYER_SLOT_END; ++i)
@@ -2356,6 +2358,28 @@ void Player::RemoveFromWorld()
     }
 
     Unit::RemoveFromWorld();
+}
+
+void Player::RemoveAllTraps()
+{
+    // out of the list first: Delete() removes an object from the world at once, which looks its owner up
+    std::vector<GameObject*> traps;
+    for (GameObjectList::iterator itr = m_gameObj.begin(); itr != m_gameObj.end();)
+    {
+        if ((*itr)->GetGoType() == GAMEOBJECT_TYPE_TRAP)
+        {
+            traps.push_back(*itr);
+            itr = m_gameObj.erase(itr);
+        }
+        else
+            ++itr;
+    }
+
+    for (GameObject* trap : traps)
+    {
+        trap->SetRespawnTime(0);
+        trap->Delete();
+    }
 }
 
 void Player::RewardRage(uint32 damage, uint32 weaponSpeedHitFactor, bool attacker)
@@ -3054,7 +3078,7 @@ void Player::InitStatsForLevel(bool reapplyMods)
 
     // cleanup unit flags (will be re-applied if need at aura load).
     RemoveFlag(UNIT_FIELD_FLAGS,
-               UNIT_FLAG_UNK_0 | UNIT_FLAG_SPAWNING | UNIT_FLAG_CLIENT_CONTROL_LOST | UNIT_FLAG_NOT_ATTACKABLE_1 |
+               UNIT_FLAG_SERVER_CONTROLLED | UNIT_FLAG_SPAWNING | UNIT_FLAG_CLIENT_CONTROL_LOST | UNIT_FLAG_NOT_ATTACKABLE_1 |
                UNIT_FLAG_IMMUNE_TO_PLAYER | UNIT_FLAG_IMMUNE_TO_NPC    | UNIT_FLAG_LOOTING          |
                UNIT_FLAG_PET_IN_COMBAT  | UNIT_FLAG_SILENCED     | UNIT_FLAG_PACIFIED         |
                UNIT_FLAG_STUNNED        | UNIT_FLAG_IN_COMBAT    | UNIT_FLAG_DISARMED         |
@@ -16105,19 +16129,17 @@ void Player::_LoadMails(std::unique_ptr<QueryResult> queryResult)
 
 void Player::LoadPet()
 {
-    // fixme: the pet should still be loaded if the player is not in world
-    // just not added to the map
-    if (IsInWorld())
+    Pet* pet = new Pet;
+    // outside the world, as at a login that ends with a teleport, the pet is kept as temporarily unsummoned and summoned when
+    // the teleport ends: the spawn position, which reads the map, is only needed in the world
+    Position const spawnPos = IsInWorld() ? pet->GetPetSpawnPosition(this) : GetPosition();
+    if (!pet->LoadPetFromDB(this, spawnPos, 0, 0, true, 0, true))
     {
-        Pet* pet = new Pet;
-        if (!pet->LoadPetFromDB(this, pet->GetPetSpawnPosition(this), 0, 0, true, 0, true))
-        {
-            delete pet;
-            return;
-        }
-        if (IsMounted())
-            pet->SetModeFlags(PET_MODE_DISABLE_ACTIONS);
+        delete pet;
+        return;
     }
+    if (IsMounted())
+        pet->SetModeFlags(PET_MODE_DISABLE_ACTIONS);
 }
 
 void Player::_LoadQuestStatus(std::unique_ptr<QueryResult> queryResult)
@@ -17725,8 +17747,9 @@ void Player::RemovePet(PetSaveMode mode)
 {
     if (Pet* pet = GetPet())
         pet->Unsummon(mode, this);
-    else if (m_temporaryUnsummonedPetNumber && mode == PET_SAVE_REAGENTS)
+    else if (m_temporaryUnsummonedPetNumber && mode == PET_SAVE_REAGENTS && IsInWorld())
     {
+        // the pet is summoned on the map of the player only to be dismissed: outside the world, it stays temporarily unsummoned
         // TODO: Only edit pet in DB and reward reagent if necessary
         Pet* NewPet = new Pet;
         if (!NewPet->LoadPetFromDB(this, NewPet->GetPetSpawnPosition(this), 0, m_temporaryUnsummonedPetNumber, true, 0, false, true))
