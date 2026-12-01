@@ -460,6 +460,16 @@ void WorldSession::HandleForceSpeedChangeAckOpcodes(WorldPacket& recv_data)
             return;
     }
 
+    // skip all forced speed changes except last and unexpected
+    // in run/mounted case used one ACK and it must be skipped.m_forced_speed_changes[MOVE_RUN} store both.
+    // counted before the movement is checked: a refused acknowledgement still answers its order
+    bool moreSpeedChangesPending = false;
+    if (_player->m_forced_speed_changes[force_move_type] > 0)
+    {
+        --_player->m_forced_speed_changes[force_move_type];
+        moreSpeedChangesPending = _player->m_forced_speed_changes[force_move_type] > 0;
+    }
+
     Unit* mover = _player->GetMover();
 
     if (!ProcessMovementInfo(movementInfo, mover, _player, recv_data))
@@ -472,14 +482,8 @@ void WorldSession::HandleForceSpeedChangeAckOpcodes(WorldPacket& recv_data)
     data << newspeed;
     mover->SendMessageToAllWhoSeeMeMove(data, _player->GetObjectGuid());
 
-    // skip all forced speed changes except last and unexpected
-    // in run/mounted case used one ACK and it must be skipped.m_forced_speed_changes[MOVE_RUN} store both.
-    if (_player->m_forced_speed_changes[force_move_type] > 0)
-    {
-        --_player->m_forced_speed_changes[force_move_type];
-        if (_player->m_forced_speed_changes[force_move_type] > 0)
-            return;
-    }
+    if (moreSpeedChangesPending)
+        return;
 
     if (!_player->GetTransport() && fabs(mover->GetSpeed(move_type) - newspeed) > 0.01f)
     {
@@ -525,7 +529,11 @@ void WorldSession::HandleMoveNotActiveMoverOpcode(WorldPacket& recv_data)
     recv_data >> old_mover_guid;
     recv_data >> mi;
 
-    if (_player->IsClientControlled() && _player->GetMover() && _player->GetMover()->GetObjectGuid() == old_mover_guid)
+    // The client sends it for its own player only, when it stops moving it
+    if (old_mover_guid != _player->GetObjectGuid())
+        return;
+
+    if (_player->IsClientControlled(_player) && _player->GetMover() && _player->GetMover()->GetObjectGuid() == old_mover_guid)
     {
         sLog.outError("HandleMoveNotActiveMover: incorrect mover guid: mover is %s and should be %s instead of %s",
                       _player->GetMover()->GetGuidStr().c_str(),
@@ -535,8 +543,13 @@ void WorldSession::HandleMoveNotActiveMoverOpcode(WorldPacket& recv_data)
         return;
     }
 
-    if (!_player->IsTaxiFlying())
-        _player->m_movementInfo = mi;
+    // The client has stopped its player without telling the other clients: its moves, turns and fall end, a server spline keeps its move
+    uint32 stoppedFlags = MOVEFLAG_MASK_XY | MOVEFLAG_TURN_LEFT | MOVEFLAG_TURN_RIGHT | MOVEFLAG_PITCH_UP | MOVEFLAG_PITCH_DOWN |
+        MOVEFLAG_FALLING | MOVEFLAG_FALLINGFAR;
+    if (!_player->movespline->Finalized())
+        stoppedFlags &= ~uint32(MOVEFLAG_FORWARD);
+
+    _player->m_movementInfo.RemoveMovementFlag(MovementFlags(stoppedFlags));
 }
 
 void WorldSession::HandleMountSpecialAnimOpcode(WorldPacket& /*recvdata*/)
@@ -676,6 +689,20 @@ void WorldSession::HandleMoveRootAck(WorldPacket& recv_data)
 
     Unit* mover = _player->GetMover();
 
+    // the client acknowledges the root of its player whatever unit it moves: the root flag alone follows the root state
+    // of the server
+    if (mover != _player && guid == _player->GetObjectGuid())
+    {
+        if (_player->IsImmobilizedState())
+        {
+            _player->m_movementInfo.RemoveMovementFlag(movementFlagsMask);
+            _player->m_movementInfo.AddMovementFlag(MOVEFLAG_ROOT);
+        }
+        else
+            _player->m_movementInfo.RemoveMovementFlag(MOVEFLAG_ROOT);
+        return;
+    }
+
     if (mover->GetObjectGuid() != guid)
         return;
 
@@ -691,7 +718,17 @@ void WorldSession::HandleMoveRootAck(WorldPacket& recv_data)
     }
 
     if (!ProcessMovementInfo(movementInfo, mover, _player, recv_data))
+    {
+        // a refused move still answers the order: the root flag alone follows the root state of the server
+        if (mover->IsImmobilizedState())
+        {
+            mover->m_movementInfo.RemoveMovementFlag(movementFlagsMask);
+            mover->m_movementInfo.AddMovementFlag(MOVEFLAG_ROOT);
+        }
+        else
+            mover->m_movementInfo.RemoveMovementFlag(MOVEFLAG_ROOT);
         return;
+    }
 
     WorldPacket data(opcode == CMSG_FORCE_MOVE_UNROOT_ACK ? MSG_MOVE_UNROOT : MSG_MOVE_ROOT);
     data << guid.WriteAsPacked();
@@ -828,6 +865,10 @@ void WorldSession::HandleMoveTimeSkippedOpcode(WorldPacket& recv_data)
 
 bool WorldSession::ProcessMovementInfo(MovementInfo& movementInfo, Unit* mover, Player* plMover, WorldPacket& recv_data)
 {
+    // a character controlled by another unit is not moved by its own client, not even by its acknowledgements
+    if (_player->HasCharmer())
+        return false;
+
     if (plMover && plMover->IsBeingTeleported())
         return false;
 
