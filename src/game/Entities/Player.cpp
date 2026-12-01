@@ -2166,10 +2166,8 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
             // remove player from battleground on far teleport (when changing maps)
             if (BattleGround const* bg = GetBattleGround())
             {
-                // Note: at battleground join battleground id set before teleport
-                // and we already will found "current" battleground
-                // just need check that this is targeted map or leave
-                if (bg->GetMapId() != mapid)
+                // Note: a player accepting another battleground already has the id of the new one and has left this one
+                if (bg->GetInstanceId() == GetBattleGroundId() && bg->GetMapId() != mapid)
                     LeaveBattleground(false);               // don't teleport to entry point
             }
 
@@ -2374,6 +2372,15 @@ void Player::RemoveAllTraps()
         else
             ++itr;
     }
+
+    for (ObjectGuid const& guid : m_linkedTraps)
+    {
+        // the guid of a trap already gone can name another unit's object
+        GameObject* trap = GetMap()->GetGameObject(guid);
+        if (trap && trap->GetOwnerGuid() == GetObjectGuid())
+            traps.push_back(trap);
+    }
+    m_linkedTraps.clear();
 
     for (GameObject* trap : traps)
     {
@@ -19351,6 +19358,26 @@ void Player::LeaveBattleground(bool teleportToEntryPoint)
     }
 }
 
+void Player::RemoveBattleGroundQueueIdForInstance(uint32 instanceId)
+{
+    if (!instanceId)
+        return;
+
+    for (uint32 i = 0; i < PLAYER_MAX_BATTLEGROUND_QUEUES; ++i)
+    {
+        if (m_bgBattleGroundQueueID[i].invitedToInstance != instanceId)
+            continue;
+
+        m_bgBattleGroundQueueID[i].bgQueueTypeId = BATTLEGROUND_QUEUE_NONE;
+        m_bgBattleGroundQueueID[i].invitedToInstance = 0;
+
+        WorldPacket data;
+        sBattleGroundMgr.BuildBattleGroundStatusPacket(data, false, BATTLEGROUND_TYPE_NONE, 0, false, 0, i, STATUS_NONE, 0, 0, ARENA_TYPE_NONE, TEAM_NONE);
+        GetSession()->SendPacket(data);
+        return;
+    }
+}
+
 bool Player::CanJoinToBattleground() const
 {
     // check Deserter debuff
@@ -21930,6 +21957,10 @@ void Player::ResummonPetTemporaryUnSummonedIfAny()
 
     // not resummon in not appropriate state
     if (IsPetNeedBeTemporaryUnsummoned(nullptr))
+        return;
+
+    // a pet put away while its owner controls another unit waits for the end of the control
+    if (!IsSelfMover())
         return;
 
     if (GetPetGuid())

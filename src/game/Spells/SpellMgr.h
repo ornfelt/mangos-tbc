@@ -1652,6 +1652,14 @@ inline bool IsDispelSpell(SpellEntry const* spellInfo)
     return IsSpellHaveEffect(spellInfo, SPELL_EFFECT_DISPEL);
 }
 
+inline bool IsDispelOnlySpell(SpellEntry const* spellInfo)
+{
+    for (uint32 effect : spellInfo->Effect)
+        if (effect != SPELL_EFFECT_NONE && effect != SPELL_EFFECT_DISPEL)
+            return false;
+    return IsDispelSpell(spellInfo);
+}
+
 inline bool isSpellBreakStealth(SpellEntry const* spellInfo)
 {
     return !spellInfo->HasAttribute(SPELL_ATTR_EX_ALLOW_WHILE_STEALTHED);
@@ -1830,6 +1838,9 @@ inline uint32 GetDispellMask(DispelType dispel)
     // If dispell all
     if (dispel == DISPEL_ALL)
         return DISPEL_ALL_MASK;
+    // a few spells have -1 as dispel type: no aura has it
+    if (uint32(dispel) >= 32)
+        return 0;
     return (1 << dispel);
 }
 
