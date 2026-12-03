@@ -85,6 +85,7 @@ INSERT INTO spell_scripts(Id, ScriptName) VALUES
 (18269,'spell_kodo_kombobulator_despawn'),
 (18969,'spell_taelan_death'),
 (19134,'spell_intimidating_shout'),
+(19636,'spell_fire_blossom'),
 (19707,'spell_hate_to_half'),
 (19832,'spell_possess_razorgore'),
 (19872,'spell_calm_dragonkin'),
@@ -836,6 +837,9 @@ INSERT INTO spell_scripts(Id, ScriptName) VALUES
 (30100, 'spell_taming_pet_rod'),
 (30103, 'spell_taming_pet_rod'),
 (30104, 'spell_taming_pet_rod'),
+(30647, 'spell_taming_pet_rod'),
+(30648, 'spell_taming_pet_rod'),
+(30652, 'spell_taming_pet_rod'),
 (19572,'spell_improved_mend_pet'),
 (19573,'spell_improved_mend_pet');
 
