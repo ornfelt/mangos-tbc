@@ -662,13 +662,12 @@ bool Creature::UpdateEntry(uint32 Entry, const CreatureData* data /*=nullptr*/, 
 
 void Creature::ResetEntry(bool respawn)
 {
-    bool isPet = GetObjectGuid().GetHigh() == HIGHGUID_PET;
-    CreatureData const* data = isPet ? nullptr : sObjectMgr.GetCreatureData(GetDbGuid());
-    GameEventCreatureData const* eventData = isPet ? nullptr : sGameEventMgr.GetCreatureUpdateDataForActiveEvent(GetDbGuid());
+    CreatureData const* data = GetCreatureData();
+    GameEventCreatureData const* eventData = data ? sGameEventMgr.GetCreatureUpdateDataForActiveEvent(GetDbGuid()) : nullptr;
 
     if (respawn)
     {
-        uint32 newEntry = isPet ? 0 : sObjectMgr.GetRandomCreatureEntry(GetDbGuid());
+        uint32 newEntry = data ? sObjectMgr.GetRandomCreatureEntry(GetDbGuid()) : 0;
         if (newEntry)
         {
             UpdateEntry(newEntry, data, eventData, false);
@@ -679,6 +678,13 @@ void Creature::ResetEntry(bool respawn)
     }
     else
         UpdateEntry(m_originalEntry, data, eventData, false);
+}
+
+void Creature::StartSpawnRelayScript(CreatureData const* data)
+{
+    // a creature respawning in place keeps its scheduled scripts: a relay still running is not started twice
+    if (data && data->spawnTemplate->relayId)
+        GetMap()->ScriptsStart(SCRIPT_TYPE_RELAY, data->spawnTemplate->relayId, this, nullptr, Map::SCRIPT_EXEC_PARAM_UNIQUE_BY_SOURCE);
 }
 
 uint32 Creature::ChooseDisplayId(const CreatureInfo* cinfo, const CreatureData* data /*= nullptr*/, GameEventCreatureData const* eventData /*=nullptr*/)
@@ -776,6 +782,10 @@ void Creature::Update(const uint32 diff)
                 if (GetObjectGuid().GetHigh() != HIGHGUID_PET)
                     if (uint16 poolid = sPoolMgr.IsPartOfAPool<Creature>(GetDbGuid()))
                         sPoolMgr.UpdatePool<Creature>(*GetMap()->GetPersistentState(), poolid, GetDbGuid());
+
+                // not when the pool has just replaced it by another of its creatures
+                if (!GetMap()->IsInRemoveList(this))
+                    StartSpawnRelayScript(GetCreatureData());
             }
             break;
         }
@@ -1682,7 +1692,6 @@ void Creature::TriggerDelayedPetSpells()
     }
 
     player->SetCharm(this);                                    // save guid of charmed creature
-    player->UpdateClientControl(this, true, true);             // transfer client control to the creature after altering flags
     player->PossessSpellInitialize();                          // TODO: Meant to be after update object with the uf flag
 
     ForceValuesUpdateForFlag(UF_FLAG_OWNER_ONLY);
@@ -1837,8 +1846,7 @@ bool Creature::LoadFromDB(uint32 dbGuid, Map* map, uint32 newGuid, uint32 forced
 
     AIM_Initialize();
 
-    if (data && data->spawnTemplate->relayId)
-        GetMap()->ScriptsStart(SCRIPT_TYPE_RELAY, data->spawnTemplate->relayId, this, nullptr);
+    StartSpawnRelayScript(data);
 
     // Creature Linking, Initial load is handled like respawn
     if (m_isCreatureLinkingTrigger && IsAlive())
@@ -2019,6 +2027,10 @@ void Creature::SetDeathState(DeathState s)
 
         Unit::SetDeathState(ALIVE);
 
+        // Cleared before ResetEntry, which sets the faction and unit flags of the spawn
+        if (GetTemporaryFactionFlags() & TEMPFACTION_RESTORE_RESPAWN)
+            ClearTemporaryFaction();
+
         SetWalk(true, true);
         ResetEntry(true);
 
@@ -2030,19 +2042,18 @@ void Creature::SetDeathState(DeathState s)
             SetLootRecipient(GetCreator());
         else
             SetLootRecipient(nullptr);
-        if (GetTemporaryFactionFlags() & TEMPFACTION_RESTORE_RESPAWN)
-            ClearTemporaryFaction();
 
         SetMeleeDamageSchool(SpellSchools(GetCreatureInfo()->DamageSchool));
 
         // Dynamic flags may be adjusted by spells. Clear them
         // first and let spell from *addon apply where needed.
         SetUInt32Value(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_NONE);
+        uint32 npcFlags = GetUInt32Value(UNIT_NPC_FLAGS);   // spawn data or template flags, set by ResetEntry
         LoadCreatureAddon(true);
 
         // Flags after LoadCreatureAddon. Any spell in *addon
         // will not be able to adjust these.
-        SetUInt32Value(UNIT_NPC_FLAGS, GetCreatureInfo()->NpcFlags);
+        SetUInt32Value(UNIT_NPC_FLAGS, npcFlags);
         RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SKINNABLE);
 
         i_motionMaster.Initialize();
@@ -2855,11 +2866,16 @@ void Creature::FillGuidsListFromThreatList(GuidVector& guids, uint32 maxamount /
         guids.push_back((*itr)->getUnitGuid());
 }
 
+CreatureData const* Creature::GetCreatureData() const
+{
+    if (GetObjectGuid().GetHigh() == HIGHGUID_PET)          // pets have guidlow that is conflicting with normal guidlows
+        return nullptr;
+    return sObjectMgr.GetCreatureData(GetDbGuid());
+}
+
 bool Creature::HasStaticDBSpawnData() const
 {
-    if (GetObjectGuid().GetHigh() == HIGHGUID_PET)
-        return false;
-    return sObjectMgr.GetCreatureData(GetDbGuid()) != nullptr;
+    return GetCreatureData() != nullptr;
 }
 
 void Creature::SetVirtualItem(VirtualItemSlot slot, uint32 item_id)

@@ -105,12 +105,11 @@ struct KillCommand : public SpellScript
         if (effIdx != EFFECT_INDEX_1 || !spell->GetUnitTarget() || spell->GetCaster()->getClass() != CLASS_HUNTER)
             return;
 
-        // clear hunter crit aura state
-        spell->GetCaster()->ModifyAuraState(AURA_STATE_HUNTER_CRIT_STRIKE, false);
-
         // additional damage from pet to pet target
         Pet* pet = static_cast<Pet*>(spell->GetUnitTarget()); // guaranteed by spell targeting
-        if (!pet->GetVictim())
+        // a pet without a victim strikes the hunter's target
+        Unit* target = pet->GetVictim() ? pet->GetVictim() : spell->m_targets.getUnitTarget();
+        if (!target)
             return;
 
         uint32 spell_id = 0;
@@ -120,7 +119,11 @@ struct KillCommand : public SpellScript
             default: sLog.outError("KillCommand: Spell %u not handled", spell->m_spellInfo->Id); return;
         }
 
-        pet->CastSpell(pet->GetVictim(), spell_id, TRIGGERED_OLD_TRIGGERED);
+        // the pet strikes as ordered from its action bar: at once if it can, else when it reaches its target
+        CharmInfo* charmInfo = pet->GetCharmInfo();
+        SpellEntry const* spellInfo = sSpellTemplate.LookupEntry<SpellEntry>(spell_id);
+        if (charmInfo && spellInfo)
+            charmInfo->CastOrderedSpell(spellInfo, target, true);
         return;
     }
 };
@@ -214,8 +217,8 @@ struct TamingPetRodAura : public AuraScript
         }
         else
         {
-            if (aura->GetRemoveMode() == AURA_REMOVE_BY_EXPIRE)
-                creature->ForcedDespawn();     
+            if (aura->GetRemoveMode() != AURA_REMOVE_BY_DEATH && aura->GetRemoveMode() != AURA_REMOVE_BY_DELETE)
+                creature->ForcedDespawn();
         }
     }
 };

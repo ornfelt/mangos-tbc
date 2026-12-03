@@ -1908,7 +1908,9 @@ class Player : public Unit
         void SendAuraDurationsOnLogin(); // sends own durations
         void SendExtraAuraDurationsOnLogin(bool visible); // sends init and non visible slot auras
 
+        // the durations of the caster's visible auras on target in one SMSG_INIT_EXTRA_AURA_INFO, none without such an aura
         static std::vector<WorldPacket> BuildAurasForTarget(Player const& caster, Unit const& target);
+        static WorldPacket BuildInitExtraAuraInfo(Unit const& target, std::vector<SpellAuraHolder*> const& holders);
 
         PlayerMenu* GetPlayerMenu() const { return m_playerMenu.get(); }
 
@@ -2657,6 +2659,8 @@ class Player : public Unit
         ClientObject* FindClientObject(ObjectGuid const& guid);
         void SeeAtClient(WorldObject* target, ClientObject* clientObject);
         void LoseAtClient(ObjectGuid const& guid, WorldObject* target, ClientObject* clientObject);
+        void TakeControlAtCreation(Unit* unit, UpdateData& data);
+        static WorldPacket BuildClientControlUpdate(Unit const* target, bool enabled);
 
         std::unordered_map<ObjectGuid, ClientObject> m_clientObjects;
         GuidVector m_pendingCreations;                      // may hold stale guids, checked against m_clientObjects

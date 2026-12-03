@@ -626,7 +626,7 @@ void DungeonResetScheduler::ResetAllRaid()
 
 //== MapPersistentStateManager functions =========================
 
-MapPersistentStateManager::MapPersistentStateManager() : lock_instLists(false), m_Scheduler(*this)
+MapPersistentStateManager::MapPersistentStateManager() : lock_instLists(false), m_Scheduler(*this), m_firstNewInstanceId(FIRST_INSTANCE_ID)
 {
 }
 
@@ -809,7 +809,7 @@ void MapPersistentStateManager::CleanupInstances()
     sLog.outString();
 }
 
-void MapPersistentStateManager::PackInstances() const
+void MapPersistentStateManager::PackInstances()
 {
     // this routine renumbers player instance associations in such a way so they start from FIRST_INSTANCE_ID and go up
     // TODO: this can be done a LOT more efficiently
@@ -867,7 +867,13 @@ void MapPersistentStateManager::PackInstances() const
         bar.step();
     }
 
-    sLog.outString(">> Instance numbers remapped, next instance id is %u", InstanceNumber);
+    // a renumbering that fails leaves its instance on its old id, which can be InstanceNumber or above
+    m_firstNewInstanceId = InstanceNumber;
+    queryResult = CharacterDatabase.Query("SELECT MAX(id) FROM instance");
+    if (queryResult)
+        m_firstNewInstanceId = std::max(m_firstNewInstanceId, queryResult->Fetch()[0].GetUInt32() + 1);
+
+    sLog.outString(">> Instance numbers remapped, next instance id is %u", m_firstNewInstanceId);
     sLog.outString();
 }
 

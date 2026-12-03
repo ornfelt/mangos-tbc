@@ -4636,7 +4636,8 @@ void Player::ResurrectPlayer(float restore_percent, bool applySickness)
     if ((GetSession()->GetRecruitingFriendId() != 0))
         SetFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_REFER_A_FRIEND);
 
-    SendMoveRoot(false);
+    if (!IsImmobilizedState())
+        SendMoveRoot(false);
 
     m_deathTimer = 0;
 
@@ -19502,6 +19503,20 @@ void Player::LoseAtClient(ObjectGuid const& guid, WorldObject* target, ClientObj
         SetClientState(guid, target, clientObject, ClientObjectState::OUT_OF_RANGE_PENDING);
 }
 
+// A unit possessed by this player before it exists at the client, such as a summoned one, is moved by the client from its
+// creation on: the mover changes as the creation is written, and the control is given right after it
+void Player::TakeControlAtCreation(Unit* unit, UpdateData& data)
+{
+    if (!unit->HasCharmer(GetObjectGuid()) || !unit->hasUnitState(UNIT_STAT_POSSESSED))
+        return;
+
+    if (GetMover() != unit)
+        SetMover(unit);
+
+    if (unit->IsClientControlled(this))
+        data.AddAfterCreatePacket(BuildClientControlUpdate(unit, true));
+}
+
 void Player::ScheduleCreate(WorldObject* target)
 {
     if (target != this)
@@ -19621,8 +19636,11 @@ void Player::WriteViewChanges(UpdateData& data)
             object->BuildCreateUpdateBlockForPlayer(data, this);
 
             if (object->IsUnit())
+            {
+                TakeControlAtCreation(static_cast<Unit*>(object), data);
                 for (WorldPacket const& auraPacket : BuildAurasForTarget(*this, *static_cast<Unit const*>(object)))
                     data.AddAfterCreatePacket(auraPacket);
+            }
         }
     }
 
@@ -20211,23 +20229,13 @@ void Player::SendExtraAuraDurationsOnLogin(bool visible)
             holder->SendAuraDurationToCaster(this);
     }
     else // visible slots (<= 56) are sent in a single packet
-    {
-        WorldPacket data(SMSG_INIT_EXTRA_AURA_INFO, (8 + (1 + 4 + 4 + 4) * holders.size()));
-        data << GetPackGUID();
-        for (SpellAuraHolder* holder : holders)
-        {
-            data << uint8(holder->GetAuraSlot());
-            data << uint32(holder->GetId());
-            data << int32(holder->GetAuraMaxDuration());
-            data << uint32(holder->GetAuraMaxDuration() == -1 ? 0 : holder->GetAuraDuration());
-        }
-        SendDirectMessage(data);
-    }
+        SendDirectMessage(BuildInitExtraAuraInfo(*this, holders));
 }
 
 std::vector<WorldPacket> Player::BuildAurasForTarget(Player const& caster, Unit const& target)
 {
     std::vector<WorldPacket> auras;
+    std::vector<SpellAuraHolder*> holders;
 
     SpellAuraHolderMap const& auraHolders = target.GetSpellAuraHolderMap();
     for (SpellAuraHolderMap::const_iterator itr = auraHolders.begin(); itr != auraHolders.end(); ++itr)
@@ -20237,11 +20245,31 @@ std::vector<WorldPacket> Player::BuildAurasForTarget(Player const& caster, Unit 
         if (holder->GetAuraSlot() >= MAX_AURAS || holder->IsPassive() || holder->GetCasterGuid() != caster.GetObjectGuid())
             continue;
 
-        WorldPacket data = holder->BuildAuraDurationToCaster();
-        auras.emplace_back(data);
+        holders.push_back(holder);
     }
 
+    if (holders.empty())
+        return auras;
+
+    // one list for the unit, in slot order: the client fires UNIT_AURA on it, not on single SMSG_SET_EXTRA_AURA_INFO
+    std::sort(holders.begin(), holders.end(), [](SpellAuraHolder* left, SpellAuraHolder* right) { return left->GetAuraSlot() < right->GetAuraSlot(); });
+    auras.emplace_back(BuildInitExtraAuraInfo(target, holders));
+
     return auras;
+}
+
+WorldPacket Player::BuildInitExtraAuraInfo(Unit const& target, std::vector<SpellAuraHolder*> const& holders)
+{
+    WorldPacket data(SMSG_INIT_EXTRA_AURA_INFO, (8 + (1 + 4 + 4 + 4) * holders.size()));
+    data << target.GetPackGUID();
+    for (SpellAuraHolder* holder : holders)
+    {
+        data << uint8(holder->GetAuraSlot());
+        data << uint32(holder->GetId());
+        data << int32(holder->GetAuraMaxDuration());
+        data << uint32(holder->GetAuraMaxDuration() == -1 ? 0 : holder->GetAuraDuration());
+    }
+    return data;
 }
 
 ItemSetEffect* Player::GetItemSetEffect(uint32 setId)
@@ -20905,14 +20933,17 @@ void Player::UpdateClientControl(Unit const* target, bool enabled, bool forced) 
         // Sending disabled control multiple times for the same unit is harmless (seen in data all the time)
         // Do a double-check if we should enable it only
         if (forced || !enabled || target->IsClientControlled(this))
-        {
-            const PackedGuid& packedGuid = target->GetPackGUID();
-            WorldPacket data(SMSG_CLIENT_CONTROL_UPDATE, packedGuid.size() + 1);
-            data << packedGuid;
-            data << uint8(enabled);
-            GetSession()->SendPacket(data);
-        }
+            GetSession()->SendPacket(BuildClientControlUpdate(target, enabled));
     }
+}
+
+WorldPacket Player::BuildClientControlUpdate(Unit const* target, bool enabled)
+{
+    const PackedGuid& packedGuid = target->GetPackGUID();
+    WorldPacket data(SMSG_CLIENT_CONTROL_UPDATE, packedGuid.size() + 1);
+    data << packedGuid;
+    data << uint8(enabled);
+    return data;
 }
 
 void Player::UpdateZoneDependentAuras()
