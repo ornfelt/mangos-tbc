@@ -2290,11 +2290,7 @@ class Unit : public WorldObject
         SpellAuraProcResult HandleInvisibilityAuraProc(ProcExecutionData& data);
         SpellAuraProcResult HandlePeriodicAuraProc(ProcExecutionData& data);
         SpellAuraProcResult HandleSpellModProc(ProcExecutionData& data);
-        SpellAuraProcResult HandleNULLProc(ProcExecutionData& /*data*/)
-        {
-            // no proc handler for this aura type
-            return SPELL_AURA_PROC_OK;
-        }
+        SpellAuraProcResult HandleNULLProc(ProcExecutionData& data);
         SpellAuraProcResult HandleCantTrigger(ProcExecutionData& /*data*/)
         {
             // this aura type can't proc
@@ -2424,6 +2420,8 @@ class Unit : public WorldObject
         PetAuraSet m_petAuras;
         void AddPetAura(PetAura const* petSpell);
         void RemovePetAura(PetAura const* petSpell);
+        void CastPetAura(PetAura const* aura);
+        Unit* GetPetAuraTarget() const;
 
         float GetTransOffsetX() const { return m_movementInfo.GetTransportPos().x; }
         float GetTransOffsetY() const { return m_movementInfo.GetTransportPos().y; }
@@ -2523,7 +2521,7 @@ class Unit : public WorldObject
         uint8 GetComboPoints() const { return m_comboPoints; }
         ObjectGuid const& GetComboTargetGuid() const { return m_comboTargetGuid; }
 
-        void AddComboPoints(Unit* target, int8 count);
+        void AddComboPoints(Unit* target, int8 count, SpellEntry const* spellInfo = nullptr);
         void ClearComboPoints();
 
         void RegisterScalingAura(Aura* aura, bool apply);

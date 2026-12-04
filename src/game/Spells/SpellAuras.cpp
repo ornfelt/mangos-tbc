@@ -2309,6 +2309,9 @@ void Aura::HandleAuraDummy(bool apply, bool Real)
                             ((Creature*)target)->UpdateEntry(22243);
                         else
                             ((Creature*)target)->UpdateEntry(23386);
+                        // the aura picks the creature of the spawn, which gets the level of its own template
+                        ((Creature*)target)->SelectLevel();
+                        target->SetHealth(target->GetMaxHealth());
                         return;
                     }
                     case 43873:                             // Headless Horseman Laugh
@@ -8416,6 +8419,15 @@ bool SpellAuraHolder::HasModifier(const uint64& modId) const
     for (uint8 i = 0; i < MAX_EFFECT_INDEX; i++)
         if (m_auras[i] && m_auras[i]->GetSpellModifier())
             if (m_auras[i]->GetSpellModifier()->modId == modId)
+                return true;
+    return false;
+}
+
+bool SpellAuraHolder::HasChargedSpellModifier() const
+{
+    for (uint8 i = 0; i < MAX_EFFECT_INDEX; i++)
+        if (m_auras[i] && m_auras[i]->GetSpellModifier())
+            if (m_auras[i]->GetSpellModifier()->isFinite)
                 return true;
     return false;
 }

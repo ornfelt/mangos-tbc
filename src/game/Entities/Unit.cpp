@@ -11178,15 +11178,34 @@ Aura* Unit::GetDummyAura(uint32 spell_id) const
 void Unit::AddPetAura(PetAura const* petSpell)
 {
     m_petAuras.insert(petSpell);
-    if (Pet* pet = GetPet())
+    if (Unit* pet = GetPetAuraTarget())
         pet->CastPetAura(petSpell);
 }
 
 void Unit::RemovePetAura(PetAura const* petSpell)
 {
     m_petAuras.erase(petSpell);
-    if (Pet* pet = GetPet())
+    if (Unit* pet = GetPetAuraTarget())
         pet->RemoveAurasDueToSpell(petSpell->GetAura(pet->GetEntry()));
+}
+
+void Unit::CastPetAura(PetAura const* aura)
+{
+    uint32 auraId = aura->GetAura(GetEntry());
+    if (!auraId)
+        return;
+
+    CastSpell(nullptr, auraId, TRIGGERED_OLD_TRIGGERED);
+}
+
+// The pet, else the unit charmed in its place (an enslaved demon), but never a possessed unit
+Unit* Unit::GetPetAuraTarget() const
+{
+    if (Pet* pet = GetPet())
+        return pet;
+
+    Unit* charm = GetCharm();
+    return charm && !charm->hasUnitState(UNIT_STAT_POSSESSED) ? charm : nullptr;
 }
 
 void Unit::RemoveAurasAtMechanicImmunity(uint32 mechMask, uint32 exceptSpellId, bool non_positive /*= false*/)
@@ -12268,6 +12287,20 @@ void Unit::Uncharm(Unit* charmed, uint32 /*spellId*/)
     // Detect if this charm is advertised in own charm field (public) or a private one
     const bool advertised = HasCharm(charmedGuid);
 
+    // The pet auras leave the unit charmed in place of the pet; those cast for that unit alone (Soul Link) end
+    if (advertised && !possess)
+    {
+        for (PetAuraSet::iterator itr = m_petAuras.begin(); itr != m_petAuras.end();)
+        {
+            PetAura const* petAura = *itr;
+            charmed->RemoveAurasDueToSpell(petAura->GetAura(charmed->GetEntry()));
+            if (petAura->IsRemovedOnChangePet())
+                itr = m_petAuras.erase(itr);
+            else
+                ++itr;
+        }
+    }
+
     if (possess)
     {
         charmed->clearUnitState(UNIT_STAT_POSSESSED);
@@ -12764,13 +12797,15 @@ std::vector<Aura*> const& Unit::GetScriptedLocationAuras(AuraScriptLocation loca
     return m_scriptedLocations[location];
 }
 
-void Unit::AddComboPoints(Unit* target, int8 count)
+void Unit::AddComboPoints(Unit* target, int8 count, SpellEntry const* spellInfo /*= nullptr*/)
 {
     if (!count)
         return;
 
     // without combo points lost (duration checked in aura)
-    RemoveSpellsCausingAura(SPELL_AURA_RETAIN_COMBO_POINTS);
+    // the aura applied by the spell adding these points is kept: the caster is handled before the target
+    if (!spellInfo || !IsSpellHaveAura(spellInfo, SPELL_AURA_RETAIN_COMBO_POINTS))
+        RemoveSpellsCausingAura(SPELL_AURA_RETAIN_COMBO_POINTS);
 
     if (target->GetObjectGuid() == m_comboTargetGuid)
     {
