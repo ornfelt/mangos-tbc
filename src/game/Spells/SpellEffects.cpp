@@ -2044,10 +2044,7 @@ void Spell::EffectDummy(SpellEffectIndex eff_idx)
                         creature->ForcedDespawn(4000);
                     }
                     if (go)
-                    {
-                        go->SetRespawnTime(1);
-                        go->SetLootState(GO_JUST_DEACTIVATED);
-                    }
+                        go->ForcedDespawn();
                     static_cast<Creature*>(unitTarget)->ForcedDespawn();
                     return;
                 }
@@ -6855,7 +6852,8 @@ void Spell::EffectActivateObject(SpellEffectIndex effIdx)
                     gameObjTarget->SendGameObjectCustomAnim(gameObjTarget->GetObjectGuid());
                     break;
                 default:
-                    if (m_caster)
+                    // an open lock effect of this spell already uses the object it hits
+                    if (m_caster && !IsOpenLockEffectTarget(gameObjTarget))
                         gameObjTarget->Use(m_caster, m_spellInfo);
                     break;
             }

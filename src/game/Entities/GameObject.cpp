@@ -277,6 +277,11 @@ bool GameObject::Create(uint32 dbGuid, uint32 guidlow, uint32 name_id, Map* map,
             break;
     }
 
+    // the state of a spawn overrides the default of its template, before scripts see the object
+    if (GameObjectData const* data = sObjectMgr.GetGOData(dbGuid))
+        if (data->goState != -1)
+            SetGoState(GOState(data->goState));
+
     if (goinfo->StringId)
         SetStringId(goinfo->StringId, true);
 
@@ -607,7 +612,6 @@ void GameObject::Update(const uint32 diff)
                     }
 
                     SetGoState(GO_STATE_READY);
-                    // research - 185861 needs to be able to despawn as well TODO: fixup
 
                     // any return here in case battleground traps
                     break;
@@ -933,9 +937,6 @@ bool GameObject::LoadFromDB(uint32 dbGuid, Map* map, uint32 newGuid, uint32 forc
 
     if (!Create(dbGuid, newGuid, entry, map, x, y, z, ang, rotation0, rotation1, rotation2, rotation3, animprogress, GO_STATE_READY))
         return false;
-
-    if (data->goState != -1)
-        SetGoState(GOState(data->goState));
 
     if (group)
         SetGameObjectGroup(group);
@@ -2541,8 +2542,14 @@ void GameObject::TriggerSummoningRitual()
     else
         ClearAllUsesData();
 
+    // the spell that created the ritual triggers the spell completing it and can leave its costs to it
+    SpellEntry const* ritualSpellInfo = sSpellTemplate.LookupEntry<SpellEntry>(GetSpellId());
+    uint32 triggeredFlags = TRIGGERED_OLD_TRIGGERED | TRIGGERED_INSTANT_CAST;
+    if (ritualSpellInfo && ritualSpellInfo->HasAttribute(SPELL_ATTR_EX6_DO_NOT_CONSUME_RESOURCES))
+        triggeredFlags |= TRIGGERED_FORCE_COSTS;
+
     if (caster)
-        caster->CastSpell(sObjectMgr.GetPlayer(m_actionTarget), info->summoningRitual.spellId, TRIGGERED_OLD_TRIGGERED | TRIGGERED_INSTANT_CAST, nullptr, nullptr, GetObjectGuid());
+        caster->CastSpell(sObjectMgr.GetPlayer(m_actionTarget), info->summoningRitual.spellId, triggeredFlags, nullptr, nullptr, GetObjectGuid(), ritualSpellInfo);
 }
 
 void GameObject::TriggerDelayedAction()
