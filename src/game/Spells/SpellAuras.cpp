@@ -2423,6 +2423,10 @@ void Aura::HandleAuraDummy(bool apply, bool Real)
     {
         if (IsQuestTameSpell(GetId()) && target->IsAlive())
         {
+            // the beast is tamed only when the channel runs its full duration
+            if (m_removeMode != AURA_REMOVE_BY_EXPIRE)
+                return;
+
             Unit* caster = GetCaster();
             if (!caster || !caster->IsAlive())
                 return;
@@ -7671,6 +7675,7 @@ SpellAuraHolder::SpellAuraHolder(SpellEntry const* spellproto, Unit* target, Wor
         m_casterGuid = target->GetObjectGuid();
     else
     {
+        caster = caster->GetAuraCaster();
         // hunter traps confirmed that while spell caster is GO, aura caster is player
         if (spellproto->SpellFamilyName == SPELLFAMILY_HUNTER)
         {
