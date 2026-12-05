@@ -2346,7 +2346,8 @@ class Unit : public WorldObject
 
         int32 CalculateAuraDuration(SpellEntry const* spellProto, uint32 effectMask, int32 duration, Unit const* caster);
 
-        float CalculateLevelPenalty(SpellEntry const* spellProto) const;
+        // effIdx: effect whose spell_template bonus coefficient is used, omitted for a coefficient set in code
+        float CalculateLevelPenalty(SpellEntry const* spellProto, SpellEffectIndex effIdx = SpellEffectIndex(MAX_EFFECT_INDEX)) const;
 
         void addFollower(FollowerReference* pRef) { m_FollowingRefManager.insertFirst(pRef); }
         void removeFollower(FollowerReference* /*pRef*/) { /* nothing to do yet */ }
@@ -2434,7 +2435,7 @@ class Unit : public WorldObject
 
         void ScheduleAINotify(uint32 delay, bool forced = false);
         bool IsAINotifyScheduled() const { return m_AINotifyEvent != nullptr;}
-        void FinalizeAINotifyEvent() { m_AINotifyEvent = nullptr; }
+        void FinalizeAINotifyEvent(BasicEvent const* event) { if (m_AINotifyEvent == event) m_AINotifyEvent = nullptr; }
         void AbortAINotifyEvent();
         void OnRelocated();
 
@@ -2587,6 +2588,9 @@ class Unit : public WorldObject
         };
 
         explicit Unit();
+
+        // Root movement flags of a unit that no client controls, set in place with no packet
+        void SetMoveRootFlags(bool state);
 
         void _UpdateSpells(uint32 time);
         void _UpdateAutoRepeatSpell();

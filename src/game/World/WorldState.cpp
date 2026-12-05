@@ -109,7 +109,7 @@ std::vector<std::pair<WorldStateID, uint32>> aqWorldStateTotalsMap =
     {WORLD_STATE_AQ_RUNECLOTH_BANDAGE_TOTAL, 200000},
 };
 
-WorldState::WorldState() : m_emeraldDragonsState(0xF), m_emeraldDragonsTimer(0), m_emeraldDragonsChosenPositions(4, 0), m_isMagtheridonHeadSpawnedHorde(false), m_isMagtheridonHeadSpawnedAlliance(false),
+WorldState::WorldState() : m_emeraldDragonsState(0xF), m_emeraldDragonsRespawnTime(), m_emeraldDragonsChosenPositions(4, 0), m_isMagtheridonHeadSpawnedHorde(false), m_isMagtheridonHeadSpawnedAlliance(false),
     m_adalSongOfBattleTimer(0), m_expansion(EXPANSION_TBC), m_highlordKruulSpawned(false), m_highlordKruulTimer(0), m_highlordKruulChosenPosition(0)
 {
     m_transportStates[GROMGOL_UNDERCITY]    = GROMGOLUC_EVENT_1;
@@ -143,19 +143,18 @@ void WorldState::Load()
             {
                 case SAVE_ID_EMERALD_DRAGONS:
                 {
-                    auto curTime = World::GetCurrentClockTime();
-                    uint64 respawnTime;
+                    uint64 respawnTime = 0;
                     if (data.size())
                     {
-                        loadStream >> m_emeraldDragonsState >> respawnTime;
+                        uint32 state = 0xF;
+                        loadStream >> state >> respawnTime;
+                        m_emeraldDragonsState = (uint8)state; // done so that it reads an int, not a char
                         for (uint32 i = 0; i < 4; ++i)
                             loadStream >> m_emeraldDragonsChosenPositions[i];
-                        if (respawnTime)
-                        {
-                            TimePoint respawnTimePoint = std::chrono::time_point_cast<std::chrono::milliseconds>(Clock::from_time_t(respawnTime));
-                            m_emeraldDragonsTimer = std::chrono::duration_cast<std::chrono::milliseconds>(respawnTimePoint - curTime).count();
-                        }
-                        else m_emeraldDragonsTimer = 0;
+                        // the respawn time only counts while all four dragons are dead
+                        if (respawnTime && m_emeraldDragonsState == 0xF)
+                            m_emeraldDragonsRespawnTime = std::chrono::time_point_cast<std::chrono::milliseconds>(Clock::from_time_t(respawnTime));
+                        else m_emeraldDragonsRespawnTime = TimePoint();
                     }
                     break;
                 }
@@ -303,7 +302,9 @@ void WorldState::Load()
         StartScourgeInvasion(false);
         HandleDefendedZones();
     }
-    RespawnEmeraldDragons();
+    // while the respawn time runs, all four dragons stay dead
+    if (m_emeraldDragonsRespawnTime == TimePoint())
+        RespawnEmeraldDragons();
     StartSunsReachPhase(true);
     StartSunwellGatePhase();
     HandleSunsReachSubPhaseTransition(m_sunsReachData.m_subphaseMask, true);
@@ -317,12 +318,8 @@ void WorldState::Save(SaveIds saveId)
         case SAVE_ID_EMERALD_DRAGONS:
         {
             uint64 time;
-            if (m_emeraldDragonsTimer)
-            {
-                auto curTime = World::GetCurrentClockTime();
-                auto respawnTime = std::chrono::milliseconds(m_emeraldDragonsTimer) + curTime;
-                time = uint64(Clock::to_time_t(respawnTime));
-            }
+            if (m_emeraldDragonsRespawnTime != TimePoint())
+                time = uint64(Clock::to_time_t(m_emeraldDragonsRespawnTime));
             else time = 0;
             std::string dragonsData = std::to_string(m_emeraldDragonsState) + " " + std::to_string(time);
             for (uint32 i = 0; i < 4; ++i)
@@ -772,7 +769,7 @@ void WorldState::HandleExternalEvent(uint32 eventId, uint32 param)
             }
             m_emeraldDragonsState |= 1 << bossId;
             if (m_emeraldDragonsState == 0xF)
-                m_emeraldDragonsTimer = 30 * HOUR * IN_MILLISECONDS;
+                m_emeraldDragonsRespawnTime = World::GetCurrentClockTime() + std::chrono::milliseconds(30 * HOUR * IN_MILLISECONDS);
             Save(SAVE_ID_EMERALD_DRAGONS); // save to DB right away
             break;
         }
@@ -811,14 +808,10 @@ void WorldState::Update(const uint32 diff)
         else m_adalSongOfBattleTimer -= diff;
     }
 
-    if (m_emeraldDragonsTimer)
+    if (m_emeraldDragonsRespawnTime != TimePoint() && m_emeraldDragonsRespawnTime <= World::GetCurrentClockTime())
     {
-        if (m_emeraldDragonsTimer <= diff)
-        {
-            m_emeraldDragonsTimer = 0;
-            RespawnEmeraldDragons();
-        }
-        else m_emeraldDragonsTimer -= diff;
+        m_emeraldDragonsRespawnTime = TimePoint();
+        RespawnEmeraldDragons();
     }
 
     if (m_aqData.m_timer)
@@ -947,9 +940,12 @@ bool WorldState::IsDragonSpawned(uint32 entry)
 
 void WorldState::RespawnEmeraldDragons()
 {
+    std::vector<uint32> ids = { NPC_YSONDRE, NPC_LETHON, NPC_EMERISS, NPC_TAERAR };
+    // a saved state with unknown bits, or positions that do not hold each dragon once, starts over
+    if (m_emeraldDragonsState > 0xF || !std::is_permutation(ids.begin(), ids.end(), m_emeraldDragonsChosenPositions.begin()))
+        m_emeraldDragonsState = 0xF;
     if (m_emeraldDragonsState == 0xF)
     {
-        std::vector<uint32> ids = { NPC_YSONDRE, NPC_LETHON, NPC_EMERISS, NPC_TAERAR };
         for (uint32 i = 3; i > 0; --i)
         {
             uint32 random = urand(0, i);
@@ -963,19 +959,16 @@ void WorldState::RespawnEmeraldDragons()
     sMapMgr.DoForAllMapsWithMapId(0, [&](Map* map)
     {
         if (IsDragonSpawned(m_emeraldDragonsChosenPositions[0]))
-        {
-            if (Creature* duskwoodDragon = WorldObject::SummonCreature(TempSpawnSettings(nullptr, m_emeraldDragonsChosenPositions[0], emeraldDragonSpawns[0][0], emeraldDragonSpawns[0][1], emeraldDragonSpawns[0][2], emeraldDragonSpawns[0][3], TEMPSPAWN_DEAD_DESPAWN, 0, false, false, pathIds[0]), map))
-                duskwoodDragon->GetMotionMaster()->MoveWaypoint(pathIds[0]);
-        }
+            WorldObject::SummonCreature(TempSpawnSettings(nullptr, m_emeraldDragonsChosenPositions[0], emeraldDragonSpawns[0][0], emeraldDragonSpawns[0][1], emeraldDragonSpawns[0][2], emeraldDragonSpawns[0][3], TEMPSPAWN_DEAD_DESPAWN, 0, true, false, pathIds[0], 0, 0, false, false, 0, WAYPOINT_MOTION_TYPE), map);
         if (IsDragonSpawned(m_emeraldDragonsChosenPositions[1]))
-            WorldObject::SummonCreature(TempSpawnSettings(nullptr, m_emeraldDragonsChosenPositions[1], emeraldDragonSpawns[1][0], emeraldDragonSpawns[1][1], emeraldDragonSpawns[1][2], emeraldDragonSpawns[1][3], TEMPSPAWN_DEAD_DESPAWN, 0, false, false, pathIds[1]), map);
+            WorldObject::SummonCreature(TempSpawnSettings(nullptr, m_emeraldDragonsChosenPositions[1], emeraldDragonSpawns[1][0], emeraldDragonSpawns[1][1], emeraldDragonSpawns[1][2], emeraldDragonSpawns[1][3], TEMPSPAWN_DEAD_DESPAWN, 0, true, false, pathIds[1]), map);
     });
     sMapMgr.DoForAllMapsWithMapId(1, [&](Map* map)
     {
         if (IsDragonSpawned(m_emeraldDragonsChosenPositions[2]))
-            WorldObject::SummonCreature(TempSpawnSettings(nullptr, m_emeraldDragonsChosenPositions[2], emeraldDragonSpawns[2][0], emeraldDragonSpawns[2][1], emeraldDragonSpawns[2][2], emeraldDragonSpawns[2][3], TEMPSPAWN_DEAD_DESPAWN, 0, false, false, pathIds[2]), map);
+            WorldObject::SummonCreature(TempSpawnSettings(nullptr, m_emeraldDragonsChosenPositions[2], emeraldDragonSpawns[2][0], emeraldDragonSpawns[2][1], emeraldDragonSpawns[2][2], emeraldDragonSpawns[2][3], TEMPSPAWN_DEAD_DESPAWN, 0, true, false, pathIds[2]), map);
         if (IsDragonSpawned(m_emeraldDragonsChosenPositions[3]))
-            WorldObject::SummonCreature(TempSpawnSettings(nullptr, m_emeraldDragonsChosenPositions[3], emeraldDragonSpawns[3][0], emeraldDragonSpawns[3][1], emeraldDragonSpawns[3][2], emeraldDragonSpawns[3][3], TEMPSPAWN_DEAD_DESPAWN, 0, false, false, pathIds[3]), map);
+            WorldObject::SummonCreature(TempSpawnSettings(nullptr, m_emeraldDragonsChosenPositions[3], emeraldDragonSpawns[3][0], emeraldDragonSpawns[3][1], emeraldDragonSpawns[3][2], emeraldDragonSpawns[3][3], TEMPSPAWN_DEAD_DESPAWN, 0, true, false, pathIds[3]), map);
     });
 }
 
