@@ -430,8 +430,17 @@ void WorldSession::HandleForceSpeedChangeAckOpcodes(WorldPacket& recv_data)
     m_anticheat->OrderAck(opcode, counter);
     /*----------------*/
 
+    Unit* mover = _player->GetMover();
+
+    // the client acknowledges an order with the guid of its unit, also of a unit it no longer moves: only the mover is moved
+    bool const forMover = guid == mover->GetObjectGuid();
+
+    // the client applies the order even when the movement it sends is refused
+    bool const movementAccepted = forMover && ProcessMovementInfo(movementInfo, mover, _player, recv_data);
+
     // Process anticheat checks, remember client-side speed ...
-    if (_player->IsSelfMover() && !m_anticheat->SpeedChangeAck(movementInfo, recv_data, newspeed))
+    // for every ack of the mover: its client has the new speed even when the movement is refused
+    if (forMover && _player->IsSelfMover() && !m_anticheat->SpeedChangeAck(movementInfo, recv_data, newspeed))
         return;
 
     // client ACK send one packet for mounted/run case and need skip all except last from its
@@ -456,46 +465,54 @@ void WorldSession::HandleForceSpeedChangeAckOpcodes(WorldPacket& recv_data)
             return;
     }
 
-    // skip all forced speed changes except last and unexpected
-    // in run/mounted case used one ACK and it must be skipped.m_forced_speed_changes[MOVE_RUN} store both.
-    // counted before the movement is checked: a refused acknowledgement still answers its order
-    bool moreSpeedChangesPending = false;
-    if (_player->m_forced_speed_changes[force_move_type] > 0)
+    // anticheat already guarantees correct order of acks, no checks to be done here
+    auto& moveTypeVector = _player->m_forcedSpeedChanges[force_move_type];
+    auto itr = std::find_if(moveTypeVector.begin(), moveTypeVector.end(), [counter, guid](ForcedSpeedChange const& i) -> bool
     {
-        --_player->m_forced_speed_changes[force_move_type];
-        moreSpeedChangesPending = _player->m_forced_speed_changes[force_move_type] > 0;
+        return i.counter == counter && i.guid == guid;
+    });
+    Unit* target = nullptr;
+    if (itr != moveTypeVector.end())
+    {
+        // FLT_EPSILON might end up not being enough for check vs client
+        if (std::fabs(newspeed - (itr->rate * baseMoveSpeed[force_move_type])) > FLT_EPSILON)
+        {
+            BASIC_LOG("Player %s from account id %u kicked for incorrect speed (must be %f instead %f)",
+                _player->GetName(), _player->GetSession()->GetAccountId(), itr->rate * baseMoveSpeed[force_move_type], newspeed);
+            _player->GetSession()->KickPlayer();
+            return;
+        }
+
+        // the unit may have left the map since the order was sent: the order is removed all the same
+        target = _player;
+        if (guid != _player->GetObjectGuid())
+            target = _player->IsInWorld() ? _player->GetMap()->GetUnit(guid) : nullptr;
+        if (target)
+            target->ApplySpeedRate(itr->moveType, itr->rate);
+        moveTypeVector.erase(itr);
+    }
+    else // ack not found, kick player
+    {
+        BASIC_LOG("Player %s from account id %u kicked for unknown %s (counter %u, %s)",
+            _player->GetName(), _player->GetSession()->GetAccountId(), recv_data.GetOpcodeName(), counter, guid.GetString().c_str());
+        _player->GetSession()->KickPlayer();
+        return;
     }
 
-    Unit* mover = _player->GetMover();
-
-    if (!ProcessMovementInfo(movementInfo, mover, _player, recv_data))
+    if (!target)
         return;
 
+    // a refused movement, or one sent for a unit the client does not move, is not relayed: the observers get the server position
+    if (!movementAccepted)
+        movementInfo = target->m_movementInfo;
+
+    // only broadcast after speed is applied and validated
     const SpeedOpcodePair& speedOpcodes = SetSpeed2Opc_table[move_type];
     WorldPacket data(speedOpcodes[2], 18);
     data << guid.WriteAsPacked();
     data << movementInfo;
     data << newspeed;
-    mover->SendMessageToAllWhoSeeMeMove(data, _player->GetObjectGuid());
-
-    if (moreSpeedChangesPending)
-        return;
-
-    if (!_player->GetTransport() && fabs(mover->GetSpeed(move_type) - newspeed) > 0.01f)
-    {
-        if (mover->GetSpeed(move_type) > newspeed)        // must be greater - just correct
-        {
-            sLog.outError("%sSpeedChange player %s is NOT correct (must be %f instead %f), force set to correct value",
-                          move_type_name[move_type], _player->GetName(), mover->GetSpeed(move_type), newspeed);
-            mover->SetSpeedRate(move_type, _player->GetSpeedRate(move_type), true);
-        }
-        else                                                // must be lesser - cheating
-        {
-            BASIC_LOG("Player %s from account id %u kicked for incorrect speed (must be %f instead %f)",
-                      _player->GetName(), _player->GetSession()->GetAccountId(), mover->GetSpeed(move_type), newspeed);
-            _player->GetSession()->KickPlayer();
-        }
-    }
+    target->SendMessageToAllWhoSeeMeMove(data, _player->GetObjectGuid());
 }
 
 void WorldSession::HandleSetActiveMoverOpcode(WorldPacket& recv_data)
@@ -823,7 +840,13 @@ void WorldSession::HandleMoverRelocation(MovementInfo& movementInfo)
     else                                                    // creature charmed
     {
         if (mover->IsInWorld())
+        {
+            // the creature keeps the movement state its client sends, as a player does, while both place it on the same transport
+            if (movementInfo.GetTransportGuid() == mover->m_movementInfo.GetTransportGuid())
+                mover->m_movementInfo = movementInfo;
+
             mover->GetMap()->CreatureRelocation((Creature*)mover, movementInfo.GetPos().x, movementInfo.GetPos().y, movementInfo.GetPos().z, movementInfo.GetPos().o);
+        }
     }
 }
 
