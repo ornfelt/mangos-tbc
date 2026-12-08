@@ -87,6 +87,7 @@ GameObject::GameObject() : WorldObject(),
     m_useTimes = 0;
     m_spellId = 0;
     m_cooldownTime = 0;
+    m_inUseEndTime = TimePoint::max();
 
     m_captureTimer = 0;
 
@@ -533,6 +534,8 @@ void GameObject::Update(const uint32 diff)
                 case GAMEOBJECT_TYPE_BUTTON:
                     if (GetGOInfo()->GetAutoCloseTime() && (m_cooldownTime < time(nullptr)))
                         ResetDoorOrButton();
+                    else if (m_inUseEndTime <= GetMap()->GetCurrentClockTime() && HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_IN_USE))
+                        RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_IN_USE);
                     break;
                 case GAMEOBJECT_TYPE_CHEST:
                     if (m_loot)
@@ -660,7 +663,9 @@ void GameObject::Update(const uint32 diff)
             // burning flags in some battlegrounds, if you find better condition, just add it
             if (GetGOInfo()->IsDespawnAtAction() || GetGoAnimProgress() > 0)
             {
-                SendObjectDeSpawnAnim(GetObjectGuid());
+                // a door that stays in the world closes without the despawn animation
+                if (GetGoType() != GAMEOBJECT_TYPE_DOOR || m_respawnDelay)
+                    SendObjectDeSpawnAnim(GetObjectGuid());
                 // reset flags
                 if (GetMap()->Instanceable() && GetGoType() != GAMEOBJECT_TYPE_CHEST)
                 {
@@ -1401,6 +1406,7 @@ void GameObject::UseDoorOrButton(uint32 time_to_restore, bool alternative /* = f
 
     SwitchDoorOrButton(true, alternative);
     SetLootState(GO_ACTIVATED);
+    m_inUseEndTime = TimePoint::max();
 
     m_cooldownTime = time(nullptr) + time_to_restore;
 }
@@ -1500,6 +1506,16 @@ void GameObject::Use(Unit* user, SpellEntry const* spellInfo)
         m_cooldownTime = sWorld.GetGameTime() + cooldown;
     }
 
+    // a door a player activated switches back when a player (not a spell) uses it again once it no longer moves,
+    // as when a script resets it: the use scripts are for its activation; doors that start open or that scripts
+    // activate are left to their scripts
+    if (GetGoType() == GAMEOBJECT_TYPE_DOOR && user->IsPlayer() && !spellInfo && m_lootState == GO_ACTIVATED &&
+            m_inUseEndTime <= GetMap()->GetCurrentClockTime() && !HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_IN_USE | GO_FLAG_NO_INTERACT))
+    {
+        ResetDoorOrButton(user);
+        return;
+    }
+
     bool scriptReturnValue = user->GetTypeId() == TYPEID_PLAYER && sScriptDevAIMgr.OnGameObjectUse((Player*)user, this);
     if (!scriptReturnValue)
         GetMap()->ScriptsStart(SCRIPT_TYPE_GAMEOBJECT_TEMPLATE, GetEntry(), spellCaster, this);
@@ -1514,7 +1530,11 @@ void GameObject::Use(Unit* user, SpellEntry const* spellInfo)
         case GAMEOBJECT_TYPE_DOOR:                          // 0
         {
             // doors never really despawn, only reset to default state/flags
+            // a door a player (not a spell) activates is usable again a second later, unless it closes by itself
+            bool const activates = m_lootState == GO_READY;
             UseDoorOrButton();
+            if (activates && user->IsPlayer() && !spellInfo && !GetGOInfo()->GetAutoCloseTime())
+                m_inUseEndTime = GetMap()->GetCurrentClockTime() + std::chrono::seconds(1);
 
             // activate script
             if (!scriptReturnValue)
@@ -2680,6 +2700,20 @@ SpellEntry const* GameObject::GetSpellForLock(Player const* player) const
     }
 
     return nullptr;
+}
+
+// A door or a button that closes by itself keeps its lock when a spell opens it outside instances, as its closing gives
+// it back its template flags; in an instance its closing keeps the current lock flag, so an opened lock stays open
+bool GameObject::KeepsLockWhenOpened() const
+{
+    switch (GetGoType())
+    {
+        case GAMEOBJECT_TYPE_DOOR:
+        case GAMEOBJECT_TYPE_BUTTON:
+            return GetGOInfo()->GetAutoCloseTime() != 0 && !GetMap()->Instanceable();
+        default:
+            return false;
+    }
 }
 
 std::pair<float, float> GameObject::GetClosestChairSlotPosition(Unit const* user) const
