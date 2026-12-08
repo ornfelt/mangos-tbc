@@ -3237,21 +3237,37 @@ SpellCastResult Spell::CheckScriptTargeting(SpellEffectIndex effIndex, uint32 ch
 
 void Spell::CheckSpellScriptTargets(SQLMultiStorage::SQLMSIteratorBounds<SpellTargetEntry>& bounds, UnitList& tempTargetUnitMap, UnitList& targetUnitMap, SpellEffectIndex effIndex)
 {
+    // rows only filter the effects they are meant for: an effect that every row leaves out keeps all its targets, as in a spell without rows
+    bool hasRowForEffect = false;
+    for (SQLMultiStorage::SQLMultiSIterator<SpellTargetEntry> i_spellST = bounds.first; i_spellST != bounds.second; ++i_spellST)
+    {
+        if (!i_spellST->CanNotHitWithSpellEffect(effIndex))
+        {
+            hasRowForEffect = true;
+            break;
+        }
+    }
+
+    if (!hasRowForEffect)
+    {
+        targetUnitMap.splice(targetUnitMap.end(), tempTargetUnitMap);
+        return;
+    }
+
     for (UnitList::const_iterator iter = tempTargetUnitMap.begin(); iter != tempTargetUnitMap.end(); ++iter)
     {
         Unit* target = (*iter);
+        if (target->GetTypeId() != TYPEID_UNIT)
+            continue;
+
         for (SQLMultiStorage::SQLMultiSIterator<SpellTargetEntry> i_spellST = bounds.first; i_spellST != bounds.second; ++i_spellST)
         {
             SpellTargetEntry const* spellST = (*i_spellST);
             if (spellST->CanNotHitWithSpellEffect(effIndex))
                 continue;
 
-            // only unit entries supported for this target type
+            // only creature entries supported for this target type
             if (spellST->type == SPELL_TARGET_TYPE_GAMEOBJECT || spellST->type == SPELL_TARGET_TYPE_GAMEOBJECT_GUID)
-                continue;
-
-            // a player only fits a player row, a creature only the other rows
-            if (target->IsPlayer() != (spellST->type == SPELL_TARGET_TYPE_PLAYER))
                 continue;
 
             bool fail = false;
@@ -3262,8 +3278,6 @@ void Spell::CheckSpellScriptTargets(SQLMultiStorage::SQLMSIteratorBounds<SpellTa
                     break;
                 case SPELL_TARGET_TYPE_STRING_ID:
                     fail = !target->HasStringId(spellST->targetEntry);
-                    break;
-                case SPELL_TARGET_TYPE_PLAYER:
                     break;
                 default:
                     fail = target->GetEntry() != spellST->targetEntry;
@@ -3287,10 +3301,6 @@ void Spell::CheckSpellScriptTargets(SQLMultiStorage::SQLMSIteratorBounds<SpellTa
                     break;
                 case SPELL_TARGET_TYPE_STRING_ID:
                     targetUnitMap.push_back(target);
-                    break;
-                case SPELL_TARGET_TYPE_PLAYER:
-                    if (target->IsAlive())
-                        targetUnitMap.push_back(target);
                     break;
                 default:
                     break;
