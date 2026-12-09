@@ -38,19 +38,16 @@ enum
 
     SAY_BELNISTRASZ_READY           = -1129005,
     SAY_BELNISTRASZ_START_RIT       = -1129006,
-    SAY_BELNISTRASZ_AGGRO_1         = -1129007,
-    SAY_BELNISTRASZ_AGGRO_2         = -1129008,
+    SAY_BELNISTRASZ_AGGRO_1         = 9005,
+    SAY_BELNISTRASZ_AGGRO_2         = 9006,
+    SAY_BELNISTRASZ_AGGRO_3         = 9007,
+    SAY_BELNISTRASZ_AGGRO_4         = 9008,
     SAY_BELNISTRASZ_3_MIN           = -1129009,
     SAY_BELNISTRASZ_2_MIN           = -1129010,
     SAY_BELNISTRASZ_1_MIN           = -1129011,
     SAY_BELNISTRASZ_FINISH          = -1129012,
 
     NPC_IDOL_ROOM_SPAWNER           = 8611,
-
-    NPC_WITHERED_BATTLE_BOAR        = 7333,
-    NPC_WITHERED_QUILGUARD          = 7329,
-    NPC_DEATHS_HEAD_GEOMANCER       = 7335,
-    NPC_PLAGUEMAW_THE_ROTTING       = 7356,
 
     GO_BELNISTRASZ_BRAZIER          = 152097,
     GO_IDOL_OVEN_FIRE               = 151951,
@@ -63,10 +60,11 @@ enum
     SPELL_IDOL_SHUTDOWN             = 12774,
     SPELL_IDOL_ROOM_SHAKE           = 12816,
 
-    // summon spells only exist in 1.x
-    // SPELL_SUMMON_1                  = 12694,             // NPC_WITHERED_BATTLE_BOAR
-    // SPELL_SUMMON_2                  = 14802,             // NPC_DEATHS_HEAD_GEOMANCER
-    // SPELL_SUMMON_3                  = 14801,             // NPC_WITHERED_QUILGUARD
+    // cast by the Idol Room Spawner
+    SPELL_IDOL_ROOM_SPAWN_A         = 12694,                // Withered Battle Boars, triggers 14802 (Death's Head Geomancer) and 14801 (Withered Quilguard)
+    SPELL_IDOL_ROOM_SPAWN_END_BOSS  = 12949,                // Plaguemaw the Rotting
+
+    MAX_IDOL_ROOM_WAVES             = 7,
 };
 
 static float m_fSpawnerCoord[3][4] =
@@ -84,13 +82,15 @@ struct npc_belnistraszAI : public npc_escortAI
     {
         m_uiRitualPhase = 0;
         m_uiRitualTimer = 1000;
-        m_bAggro = false;
+        m_uiWaveCount = 0;
+        m_uiWaveTimer = 0;
         Reset();
     }
 
     uint8 m_uiRitualPhase;
     uint32 m_uiRitualTimer;
-    bool m_bAggro;
+    uint8 m_uiWaveCount;
+    uint32 m_uiWaveTimer;
 
     uint32 m_uiFireballTimer;
     uint32 m_uiFrostNovaTimer;
@@ -101,126 +101,91 @@ struct npc_belnistraszAI : public npc_escortAI
         m_uiFrostNovaTimer = 6000;
     }
 
+    void Aggro(Unit* pWho) override
+    {
+        switch (urand(0, 3))
+        {
+            case 0: DoBroadcastText(SAY_BELNISTRASZ_AGGRO_1, m_creature, pWho); break;
+            case 1: DoBroadcastText(SAY_BELNISTRASZ_AGGRO_2, m_creature, pWho); break;
+            case 2: DoBroadcastText(SAY_BELNISTRASZ_AGGRO_3, m_creature, pWho); break;
+            case 3: DoBroadcastText(SAY_BELNISTRASZ_AGGRO_4, m_creature, pWho); break;
+        }
+    }
+
     void AttackedBy(Unit* pAttacker) override
     {
+        // the ritual is not interrupted to fight back
         if (HasEscortState(STATE_ESCORT_PAUSED))
-        {
-            if (!m_bAggro)
-            {
-                DoScriptText(urand(0, 1) ? SAY_BELNISTRASZ_AGGRO_1 : SAY_BELNISTRASZ_AGGRO_2, m_creature, pAttacker);
-                m_bAggro = true;
-            }
-
             return;
-        }
 
         ScriptedAI::AttackedBy(pAttacker);
     }
 
-    void SpawnerSummon(Creature* pSummoner)
-    {
-        if (m_uiRitualPhase > 7)
-        {
-            pSummoner->SummonCreature(NPC_PLAGUEMAW_THE_ROTTING, pSummoner->GetPositionX(), pSummoner->GetPositionY(), pSummoner->GetPositionZ(), pSummoner->GetOrientation(), TEMPSPAWN_TIMED_OOC_DESPAWN, 60000);
-            return;
-        }
-
-        for (int i = 0; i < 4; ++i)
-        {
-            uint32 uiEntry = 0;
-
-            // ref TARGET_LOCATION_CASTER_RANDOM_CIRCUMFERENCE
-            float angle = 2.0f * M_PI_F * rand_norm_f();
-            float fX, fZ, fY;
-            pSummoner->GetClosePoint(fX, fZ, fY, 0.0f, 2.0f, angle);
-
-            switch (i)
-            {
-                case 0:
-                case 1:
-                    uiEntry = NPC_WITHERED_BATTLE_BOAR;
-                    break;
-                case 2:
-                    uiEntry = NPC_WITHERED_QUILGUARD;
-                    break;
-                case 3:
-                    uiEntry = NPC_DEATHS_HEAD_GEOMANCER;
-                    break;
-            }
-
-            pSummoner->SummonCreature(uiEntry, fX, fZ, fY, 0.0f, TEMPSPAWN_TIMED_OOC_DESPAWN, 60000);
-        }
-    }
-
     void JustSummoned(Creature* pSummoned) override
     {
-        SpawnerSummon(pSummoned);
+        pSummoned->CastSpell(pSummoned, m_uiWaveCount > MAX_IDOL_ROOM_WAVES ? SPELL_IDOL_ROOM_SPAWN_END_BOSS : SPELL_IDOL_ROOM_SPAWN_A, TRIGGERED_OLD_TRIGGERED);
     }
 
-    void DoSummonSpawner(int32 iType)
+    // a wave about every 36 seconds, then Plaguemaw the Rotting 11 seconds after the last one
+    void DoSummonSpawner()
     {
-        m_creature->SummonCreature(NPC_IDOL_ROOM_SPAWNER, m_fSpawnerCoord[iType][0], m_fSpawnerCoord[iType][1], m_fSpawnerCoord[iType][2], m_fSpawnerCoord[iType][3], TEMPSPAWN_TIMED_DESPAWN, 10000);
+        ++m_uiWaveCount;
+        uint32 uiIndex = urand(0, 2);
+        m_creature->SummonCreature(NPC_IDOL_ROOM_SPAWNER, m_fSpawnerCoord[uiIndex][0], m_fSpawnerCoord[uiIndex][1], m_fSpawnerCoord[uiIndex][2], m_fSpawnerCoord[uiIndex][3], TEMPSPAWN_TIMED_DESPAWN, 10000);
+
+        if (m_uiWaveCount < MAX_IDOL_ROOM_WAVES)
+            m_uiWaveTimer = 36000;
+        else if (m_uiWaveCount == MAX_IDOL_ROOM_WAVES)
+            m_uiWaveTimer = 11000;
+        else
+            m_uiWaveTimer = 0;
     }
 
     void WaypointReached(uint32 uiPointId) override
     {
         if (uiPointId == 24)
-        {
-            DoScriptText(SAY_BELNISTRASZ_START_RIT, m_creature);
             SetEscortPaused(true);
-        }
     }
 
     void UpdateEscortAI(const uint32 uiDiff) override
     {
         if (HasEscortState(STATE_ESCORT_PAUSED))
         {
+            if (m_uiWaveTimer)
+            {
+                if (m_uiWaveTimer <= uiDiff)
+                    DoSummonSpawner();
+                else
+                    m_uiWaveTimer -= uiDiff;
+            }
+
             if (m_uiRitualTimer < uiDiff)
             {
                 switch (m_uiRitualPhase)
                 {
                     case 0:
+                        DoScriptText(SAY_BELNISTRASZ_START_RIT, m_creature);
                         DoCastSpellIfCan(m_creature, SPELL_IDOL_SHUTDOWN);
-                        m_uiRitualTimer = 1000;
+                        DoSummonSpawner();
+                        m_uiRitualTimer = 60000;
                         break;
                     case 1:
-                        DoSummonSpawner(urand(0, 2));
-                        m_uiRitualTimer = 39000;
+                        DoScriptText(SAY_BELNISTRASZ_3_MIN, m_creature, m_creature);
+                        m_uiRitualTimer = 62000;
                         break;
                     case 2:
-                        DoSummonSpawner(urand(0, 2));
-                        m_uiRitualTimer = 20000;
+                        DoScriptText(SAY_BELNISTRASZ_2_MIN, m_creature, m_creature);
+                        m_uiRitualTimer = 62000;
                         break;
                     case 3:
-                        DoScriptText(SAY_BELNISTRASZ_3_MIN, m_creature, m_creature);
-                        m_uiRitualTimer = 20000;
+                        DoScriptText(SAY_BELNISTRASZ_1_MIN, m_creature, m_creature);
+                        m_uiRitualTimer = 61000;
                         break;
                     case 4:
-                        DoSummonSpawner(urand(0, 2));
-                        m_uiRitualTimer = 40000;
-                        break;
-                    case 5:
-                        DoSummonSpawner(urand(0, 2));
-                        DoScriptText(SAY_BELNISTRASZ_2_MIN, m_creature, m_creature);
-                        m_uiRitualTimer = 40000;
-                        break;
-                    case 6:
-                        DoSummonSpawner(urand(0, 2));
-                        m_uiRitualTimer = 20000;
-                        break;
-                    case 7:
-                        DoScriptText(SAY_BELNISTRASZ_1_MIN, m_creature, m_creature);
-                        m_uiRitualTimer = 40000;
-                        break;
-                    case 8:
-                        DoSummonSpawner(urand(0, 2));
-                        m_uiRitualTimer = 20000;
-                        break;
-                    case 9:
                         DoScriptText(SAY_BELNISTRASZ_FINISH, m_creature, m_creature);
                         m_uiRitualTimer = 3000;
                         break;
-                    case 10:
+                    case 5:
                     {
                         if (Player* pPlayer = GetPlayerForEscort())
                         {
@@ -236,11 +201,10 @@ struct npc_belnistraszAI : public npc_escortAI
                             }
                         }
 
-                        m_creature->RemoveAurasDueToSpell(SPELL_IDOL_SHUTDOWN);
-                        SetEscortPaused(false);
+                        // the ritual channel ends with the room shake, then Belnistrasz leaves
+                        DoCastSpellIfCan(m_creature, SPELL_IDOL_ROOM_SHAKE, CAST_INTERRUPT_PREVIOUS);
 
                         // Desactivate the fires on the idol now it is extinguished
-                        DoCastSpellIfCan(m_creature, SPELL_IDOL_ROOM_SHAKE);
                         GameObjectList lOvenFires;
                         for (auto&& gameObjectEntry : aGOList)
                             GetGameObjectListWithEntryInGrid(lOvenFires, m_creature, gameObjectEntry, 40.0f);
@@ -248,6 +212,7 @@ struct npc_belnistraszAI : public npc_escortAI
                         for (auto&& gameObject : lOvenFires)
                             gameObject->SetLootState(GO_JUST_DEACTIVATED);
 
+                        m_creature->ForcedDespawn();
                         break;
                     }
                 }
