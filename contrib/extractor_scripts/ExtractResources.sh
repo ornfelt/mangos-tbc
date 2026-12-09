@@ -11,6 +11,7 @@
 # implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
 ## Expected param 1 to be 'a' for all, else ask some questions
+## with 'a', EXTRACT_HIGH_RES=1 in the environment makes the maps and vmaps high-resolution
 ## optionally param 1 or param 2 is the path to game client
 
 PREFIX="$(dirname "$0")"
@@ -176,7 +177,11 @@ fi
 ## Check if user want to do high resolution extraction of maps
 if [ "$1" = "a" ]
 then
-  AD_RES=""
+  if [ "$EXTRACT_HIGH_RES" = "1" ]; then
+    AD_RES="-f 0"
+  else
+    AD_RES=""
+  fi
 elif [ "$USE_AD" = "1" ]; then
   echo
   echo "Would you like the extraction of maps to be high-resolution? [y/N]"
@@ -191,7 +196,11 @@ fi
 ## Check if user want to do high resolution extraction of vmaps
 if [ "$1" = "a" ]
 then
-  VMAP_RES=""
+  if [ "$EXTRACT_HIGH_RES" = "1" ]; then
+    VMAP_RES="-l"
+  else
+    VMAP_RES=""
+  fi
 elif [ "$USE_VMAPS" = "1" ]; then
   echo
   echo "Would you like the extraction of vmaps to be high-resolution? [y/N]"
