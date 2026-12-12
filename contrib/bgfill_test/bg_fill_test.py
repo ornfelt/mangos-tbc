@@ -11,7 +11,7 @@ printed. The character must be horde (the Orgrimmar battlemasters).
 
 Usage examples:
 warsong gulch with the identity file's character:
-python3 bg_fill_test.py ~/Code2/Wow/tools/my_wow/c/wow/.probe-identity
+python3 bg_fill_test.py ~/dev/wow/my_wow/c/wow/.probe-identity
 
 the same identity as a named option, another character:
 python3 bg_fill_test.py --identity ~/probe-identity --char Jonwar
