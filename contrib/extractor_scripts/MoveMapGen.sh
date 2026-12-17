@@ -12,9 +12,10 @@
 
 ## Syntax of this helper
 ## 1st param must be "maps" to generate the maps and offmesh or "offmesh" to recreate the special tiles from the OFFMESH_FILE
-## 2nd param may be an additional filename for storing log
-## 3rd param may be an addition filename for storing detailed log
-## 4th param may be a number of threads to use for maps processing
+## 2nd param may be the output directory (the mmaps directory is created in it)
+## 3rd param may be an additional filename for storing log
+## 4th param may be an addition filename for storing detailed log
+## 5th param may be a number of threads to use for maps processing ("all" for the default)
 
 PREFIX="$(dirname "$0")"
 
@@ -24,7 +25,7 @@ PARAMS="--silent --configInputPath config.json"
 ## Offmesh file
 OFFMESH_FILE="offmesh.txt"
 
-## Normal log file (if not overwritten by second param
+## Normal log file (if not overwritten by third param)
 LOG_FILE="MoveMapGen.log"
 ## Detailed log file
 DETAIL_LOG_FILE="MoveMapGen_detailed.log"
@@ -58,6 +59,9 @@ elif [ "$#" = "3" ]
 then
   OUTPUT_PATH="$2"
   LOG_FILE="$3"
+elif [ "$#" = "2" ]
+then
+  OUTPUT_PATH="$2"
 fi
 
 # Offmesh file provided?
