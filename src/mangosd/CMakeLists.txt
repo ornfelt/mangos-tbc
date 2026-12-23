@@ -75,6 +75,9 @@ if(WIN32)
     )
   endif()
 
+  # Copy the provided dlls also when only this target is built
+  add_dependencies(${EXECUTABLE_NAME} provided_libs)
+
   # Define OutDir to source/bin/(platform)_(configuaration) folder.
   set_target_properties(${EXECUTABLE_NAME} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${DEV_BIN_DIR}")
   set_target_properties(${EXECUTABLE_NAME} PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${DEV_BIN_DIR}")
