@@ -4465,7 +4465,16 @@ void Spell::SendSpellGo()
         castFlags |= CAST_FLAG_PERSISTENT_AA;
 
     if (m_castItemGuid)
-        castFlags |= CAST_FLAG_UNKNOWN7;
+        castFlags |= CAST_FLAG_DONT_INTERRUPT_TRADESKILL_RECAST;
+
+    auto const isMissed = [](TargetInfo const& target)
+    {
+        return (target.effectHitMask == 0 && target.effectMask != 0) || target.missCondition != SPELL_MISS_NONE;
+    };
+
+    // first target missed - used to show chains properly
+    if (!m_UniqueTargetInfo.empty() && isMissed(m_UniqueTargetInfo.front()))
+        castFlags |= CAST_FLAG_PROCESS_MISSES_FIRST;
 
     WorldPacket data(SMSG_SPELL_GO, 50);                    // guess size
 
